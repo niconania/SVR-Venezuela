@@ -7,6 +7,11 @@
    así que aquí se toma la más reciente cuya fecha ya llegó: a las 12:30 am la
    tienda ya tiene la del día, sin depender de a qué hora la publique el BCV.
 
+   Excepción de fin de semana (pedido del cliente, 30-nov-2026): el BCV
+   publica el viernes por la tarde la tasa del lunes. Desde ese momento, y
+   durante el sábado y el domingo, la tienda cobra ya a la tasa del lunes. Los
+   demás días no se adelanta nada: la de mañana espera a las 12:00 am.
+
    En cada ejecución:
    · Consulta el histórico de DolarAPI y, de respaldo, su tasa vigente, con
      reintentos y tiempo límite.
@@ -40,6 +45,16 @@ const HOY        = enVenezuela(AHORA).slice(0, 10);                 // AAAA-MM-D
 const SELLO_AHORA = enVenezuela(AHORA).slice(0, 19) + '-04:00';
 const FECHA_OK   = /^\d{4}-\d{2}-\d{2}$/;
 
+/* Última fecha valor que ya puede aplicarse. Normalmente es hoy; de viernes a
+   domingo es el lunes siguiente (si el BCV ya publicó su tasa: si todavía no,
+   sigue rigiendo la del viernes). */
+const DIA_SEMANA = new Date(HOY + 'T12:00:00Z').getUTCDay();          // 0 = domingo … 5 = viernes, 6 = sábado
+const LIMITE = (() => {
+  const dias = { 5: 3, 6: 2, 0: 1 }[DIA_SEMANA];                      // días que faltan para el lunes
+  if (!dias) return HOY;
+  return new Date(new Date(HOY + 'T12:00:00Z').getTime() + dias * 86400000).toISOString().slice(0, 10);
+})();
+
 const dormir = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const aviso  = (m) => console.log('::warning::' + m);
 
@@ -68,12 +83,12 @@ function lectura(tasa, fecha) {
   return { tasa, fecha };
 }
 
-// La tasa que ya rige: la de fecha más reciente que no sea de mañana.
+// La tasa que ya rige: la de fecha más reciente que no pase del límite (hoy, o el lunes en fin de semana).
 function desdeHistorico(lista) {
   if (!Array.isArray(lista)) throw new Error('el histórico no es una lista');
   let mejor = null;
   for (const e of lista) {
-    if (!e || !FECHA_OK.test(String(e.fecha)) || e.fecha > HOY) continue;
+    if (!e || !FECHA_OK.test(String(e.fecha)) || e.fecha > LIMITE) continue;
     if (!mejor || e.fecha > mejor.fecha) mejor = e;
   }
   if (!mejor) throw new Error('el histórico no trae ninguna tasa vigente');
@@ -98,7 +113,7 @@ function leerPrevio() {
 
 async function main() {
   const previo = leerPrevio();
-  console.log(`Hoy en Venezuela: ${HOY} · tasa guardada: ${previo ? previo.tasa + ' (' + previo.fecha + ')' : 'ninguna'}`);
+  console.log(`Hoy en Venezuela: ${HOY} (límite de fecha valor ${LIMITE}) · tasa guardada: ${previo ? previo.tasa + ' (' + previo.fecha + ')' : 'ninguna'}`);
 
   const fuentes = [
     ['DolarAPI histórico', URL_HIST, desdeHistorico],
@@ -117,7 +132,7 @@ async function main() {
 
   // Solo sirven las que ya rigen y son creíbles frente a la guardada (entre la mitad y el doble).
   const vigentes = lecturas.filter((l) => {
-    if (l.fecha > HOY) return false;
+    if (l.fecha > LIMITE) return false;
     if (previo && (l.tasa < previo.tasa / 2 || l.tasa > previo.tasa * 2)) {
       aviso(`${l.nombre} dio ${l.tasa}, muy lejos de ${previo.tasa}: se descarta.`);
       return false;
