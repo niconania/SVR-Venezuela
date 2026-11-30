@@ -1049,6 +1049,7 @@
     .confirmacion p { font-size: 0.76rem; color: var(--gray); margin: 5px 0 0; line-height: 1.5; }
     .confirmacion .btn-pedido { margin-top: 12px; text-decoration: none; }
     .campo.error input, .campo.error select { border-color: var(--coral); }
+    .campo.error .btn-ubicar { border-color: var(--coral); }
     .campo-error {
       font-size: 0.68rem; color: var(--coral); font-weight: 500; display: none;
     }
@@ -1410,7 +1411,7 @@
         </div>
 
         <div class="campo" id="grupoMapa">
-          <label>Ubicación en el mapa <span style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--light-gray)">· opcional</span></label>
+          <label>Ubicación en el mapa <span style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--coral)">· obligatoria</span></label>
           <div class="mapa-caja">
             <button type="button" class="btn-ubicar" id="btnUbicar">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1419,13 +1420,14 @@
               Usar mi ubicación actual
             </button>
             <div id="mapa" class="vacio"></div>
-            <div class="mapa-pie" id="mapaPie">Nos ayuda a llegar más rápido. Puedes mover el pin para ajustarlo.</div>
+            <div class="mapa-pie" id="mapaPie">Es obligatoria: así el delivery llega a tu puerta. Puedes mover el pin para ajustarlo.</div>
+            <span class="campo-error">Marca tu ubicación en el mapa para poder enviar el pedido</span>
             <button type="button" class="mapa-quitar" id="mapaQuitar" hidden>Quitar ubicación</button>
           </div>
         </div>
 
         <div class="campo" id="grupoComprobante">
-          <label for="fComprobante">Comprobante de pago <span style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--light-gray)">· si ya pagaste</span></label>
+          <label for="fComprobante">Comprobante de pago <span style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--coral)">· obligatorio</span></label>
           <input type="file" id="fComprobante" accept="image/*,.pdf" hidden>
           <button type="button" class="btn-ubicar" id="btnComprobante">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1440,7 +1442,8 @@
               <button type="button" class="mapa-quitar" id="compQuitar">Quitar</button>
             </div>
           </div>
-          <div class="mapa-pie" id="compPie">Pago Móvil, transferencia o captura del banco. Lo recibe administración al instante.</div>
+          <div class="mapa-pie" id="compPie">Obligatorio. Paga por Pago Móvil (datos más abajo) y adjunta aquí la captura del banco. Lo recibe administración al instante.</div>
+          <span class="campo-error">Adjunta la captura de tu pago para poder enviar el pedido</span>
         </div>
       </form>
 
@@ -1949,7 +1952,7 @@
     var pie = document.getElementById('mapaPie');
 
     if (!navigator.geolocation) {
-      pie.innerHTML = 'Tu navegador no permite compartir ubicación. No pasa nada: coordinamos por WhatsApp.';
+      ubicarAMano('Tu navegador no comparte la ubicación automática.');
       return;
     }
 
@@ -1970,32 +1973,55 @@
     }, function (err) {
       btn.disabled = false;
       btn.lastChild.textContent = ' Usar mi ubicación actual';
-      pie.innerHTML = err.code === 1
-        ? 'No diste permiso de ubicación. Puedes activarlo en el candado de la barra de direcciones, o dejarlo así y lo coordinamos por WhatsApp.'
-        : 'No pudimos ubicarte. Lo coordinamos por WhatsApp.';
+      ubicarAMano(err.code === 1
+        ? 'No diste permiso de ubicación (puedes activarlo en el candado de la barra de direcciones).'
+        : 'No pudimos ubicarte automáticamente.');
     }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
   }
 
-  function dibujarMapa() {
+  /* Respaldo: si el teléfono no da la ubicación (permiso negado, sin señal),
+     el cliente la marca a mano en el mapa. Sigue siendo obligatoria: el
+     pedido no sale hasta que haya un punto marcado. */
+  var CARACAS = { lat: 10.4806, lng: -66.9036 };
+
+  function ubicarAMano(motivo) {
+    var pie = document.getElementById('mapaPie');
+    var btn = document.getElementById('btnUbicar');
+    btn.lastChild.textContent = ' Usar mi ubicación actual';
+    pie.innerHTML = motivo + ' Toca el mapa o arrastra el pin hasta tu dirección.';
+    cargarLeaflet().then(function () {
+      dibujarMapa(CARACAS, 12, false);
+      pie.innerHTML = motivo + ' <b>Toca el mapa o arrastra el pin hasta tu dirección.</b>';
+    }).catch(function () {
+      pie.innerHTML = motivo + ' <b>No se pudo cargar el mapa: revisa tu conexión e inténtalo otra vez.</b>';
+    });
+  }
+
+  function dibujarMapa(centro, zoom, fijada) {
+    centro = centro || GPS; zoom = zoom || 17;
     var cont = document.getElementById('mapa');
     cont.classList.remove('vacio');
 
+    function fijar(ll) {
+      pin.setLatLng(ll);
+      GPS = { lat: ll.lat, lng: ll.lng };
+      pintarPieMapa();
+      document.getElementById('mapaQuitar').hidden = false;
+      document.getElementById('grupoMapa').classList.remove('error');
+    }
+
     if (!mapa) {
-      mapa = L.map(cont, { attributionControl: false }).setView([GPS.lat, GPS.lng], 17);
+      mapa = L.map(cont, { attributionControl: false }).setView([centro.lat, centro.lng], zoom);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(mapa);
-      pin = L.marker([GPS.lat, GPS.lng], { draggable: true }).addTo(mapa);
-      pin.on('dragend', function () {
-        var p = pin.getLatLng();
-        GPS = { lat: p.lat, lng: p.lng };
-        pintarPieMapa();
-      });
+      pin = L.marker([centro.lat, centro.lng], { draggable: true }).addTo(mapa);
+      pin.on('dragend', function () { fijar(pin.getLatLng()); });
+      mapa.on('click', function (e) { fijar(e.latlng); });
     } else {
-      mapa.setView([GPS.lat, GPS.lng], 17);
-      pin.setLatLng([GPS.lat, GPS.lng]);
+      mapa.setView([centro.lat, centro.lng], zoom);
+      pin.setLatLng([centro.lat, centro.lng]);
     }
     setTimeout(function () { mapa.invalidateSize(); }, 60);
-    pintarPieMapa();
-    document.getElementById('mapaQuitar').hidden = false;
+    if (fijada !== false) { pintarPieMapa(); document.getElementById('mapaQuitar').hidden = false; document.getElementById('grupoMapa').classList.remove('error'); }
   }
 
   function pintarPieMapa() {
@@ -2009,7 +2035,7 @@
     document.getElementById('mapa').classList.add('vacio');
     document.getElementById('mapaQuitar').hidden = true;
     document.getElementById('mapaPie').textContent =
-      'Nos ayuda a llegar más rápido. Puedes mover el pin para ajustarlo.';
+      'Es obligatoria: así el delivery llega a tu puerta. Puedes mover el pin para ajustarlo.';
     var btn = document.getElementById('btnUbicar');
     btn.lastChild.textContent = ' Usar mi ubicación actual';
   }
@@ -2129,6 +2155,7 @@
     if (datos) { img.src = datos; img.hidden = false; } else { img.hidden = true; }
     document.getElementById('compNombre').textContent = nombre + (kb ? ' · ' + kb + ' KB' : '');
     document.getElementById('compPie').textContent = 'Se envía junto con tu pedido.';
+    document.getElementById('grupoComprobante').classList.remove('error');
     document.getElementById('btnComprobante').lastChild.textContent = ' Cambiar comprobante';
   }
 
@@ -2137,7 +2164,7 @@
     document.getElementById('fComprobante').value = '';
     document.getElementById('compPrevia').hidden = true;
     document.getElementById('compPie').textContent =
-      'Pago Móvil, transferencia o captura del banco. Lo recibe administración al instante.';
+      'Obligatorio. Paga por Pago Móvil (datos más abajo) y adjunta aquí la captura del banco. Lo recibe administración al instante.';
     document.getElementById('btnComprobante').lastChild.textContent = ' Adjuntar captura del pago';
   }
 
@@ -2191,10 +2218,15 @@
     ok = marcar('fTelefono', v('fTelefono').replace(/\D/g, '').length !== 11) && ok;
     ok = marcar('fDireccion', !nac && v('fDireccion').length < 8) && ok;
     ok = marcar('fCiudad',    nac && v('fCiudad').length < 3) && ok;
+    // Obligatorios: la ubicación (solo en delivery a domicilio) y el comprobante.
+    ok = marcar('btnUbicar',      !nac && !GPS) && ok;
+    ok = marcar('btnComprobante', !COMPROBANTE) && ok;
 
     if (!ok) {
-      const primero = document.querySelector('.campo.error input');
-      if (primero) { primero.focus(); primero.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+      const campo = document.querySelector('.campo.error');
+      const primero = campo && campo.querySelector('input:not([hidden])');
+      if (primero) primero.focus();
+      if (campo) campo.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
     return ok;
   }
