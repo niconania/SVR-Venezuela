@@ -6,8 +6,8 @@ name: Actualizar tasa BCV
 # anotada la verificación en tasa.json (campo «verificado»), cambie o no la
 # tasa; y si pasan más de 36 horas sin poder comprobarla, la ejecución falla
 # y GitHub avisa por correo. La lógica está en scripts/actualizar-tasa.js.
-# De viernes a domingo se cobra ya a la tasa del lunes, en cuanto el BCV la
-# publica (la tarde del viernes).
+# Sábado y domingo rige la próxima tasa publicada: la del lunes, o la del martes
+# si el lunes es bancario. Desde las 5:00 pm la tienda usa la del día siguiente.
 on:
   schedule:
     - cron: '30 4 * * *'     # 12:30 am Venezuela: apenas entra la tasa del día
