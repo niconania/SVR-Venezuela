@@ -496,8 +496,21 @@
     btn.disabled = true; btn.textContent = 'Comprobando…';
     document.getElementById('mal').hidden = true;
 
-    fetch(API + '?accion=entrar&clave=' + encodeURIComponent(val))
-      .then(function (r) { return r.text(); })   // texto: así se distingue qué falló
+    // La clave viaja por POST (no en la dirección, donde quedaría en historiales y registros).
+    // Si el script de Google es una versión vieja y no conoce esa acción, se prueba el método antiguo.
+    var porPost = fetch(API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ accion: 'entrar', clave: val })
+    }).then(function (r) { return r.text(); });
+    porPost
+      .then(function (txt) {
+        var j; try { j = JSON.parse(txt); } catch (e) { j = null; }
+        if (j && j.error === 'accion') {
+          return fetch(API + '?accion=entrar&clave=' + encodeURIComponent(val)).then(function (r) { return r.text(); });
+        }
+        return txt;
+      })   // texto: así se distingue qué falló
       .then(function (txt) {
         var d;
         try { d = JSON.parse(txt); }
@@ -510,7 +523,9 @@
           return;
         }
         if (!d.ok) {
-          avisar('Clave incorrecta');
+          avisar(d.error === 'bloqueado'
+            ? 'Demasiados intentos fallidos. Espera 15 minutos e inténtalo de nuevo.'
+            : 'Clave incorrecta');
           document.getElementById('clave').value = '';
           document.getElementById('clave').focus();
           return;

@@ -21,8 +21,17 @@
  *     los pedidos siguen entrando con normalidad.
  *  4. Implementar → Gestionar implementaciones → lápiz ✏️
  *     → Versión: Nueva versión → Implementar.
- *  5. Abre la URL /exec en el navegador: debe decir que está activo
- *     y darte el enlace de la hoja.
+ *  5. Elige «autorizarPermisos» arriba y dale a Ejecutar UNA vez (acepta
+ *     el permiso nuevo «conectarse a un servicio externo»: el script lee
+ *     el catálogo y la tasa del sitio para calcular el total del pedido).
+ *  6. Abre la URL /exec en el navegador: debe decir que está activo.
+ *
+ * ── SEGURIDAD (auditoría del 1-dic-2026) ───────────────────────────
+ * Este script recibe datos de cualquiera en internet, así que NO se fía
+ * de lo que manda el navegador: valida cantidades y productos, recalcula
+ * el total con los precios reales, revisa que el comprobante sea de
+ * verdad una imagen o un PDF, neutraliza las fórmulas de la hoja, limita
+ * la frecuencia de pedidos y bloquea los intentos de adivinar la clave.
  */
 
 var NOMBRE_HOJA = 'SVR Venezuela — Pedidos tienda online';
@@ -33,10 +42,34 @@ var NOMBRE_HOJA = 'SVR Venezuela — Pedidos tienda online';
    compara aquí, en el servidor: nunca viaja al navegador de nadie. Para
    cambiarla, edita esa propiedad y vuelve a implementar una versión nueva.
    Si no hay clave guardada, nadie entra (una clave vacía no vale). */
-function claveValida(clave) {
-  var guardada = PropertiesService.getScriptProperties().getProperty('CLAVE_ADMIN');
-  return !!guardada && String(clave) === String(guardada);
+var MAX_FALLOS_CLAVE = 5;        // intentos fallidos seguidos…
+var BLOQUEO_CLAVE_SEG = 900;     // …y la clave queda bloqueada 15 minutos
+
+/* Compara sin cortar en la primera letra distinta (no deja pistas por tiempo). */
+function iguales(a, b) {
+  a = String(a); b = String(b);
+  var dif = a.length ^ b.length;
+  for (var i = 0; i < Math.max(a.length, b.length); i++) {
+    dif |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return dif === 0;
 }
+
+/** 'ok' | 'mal' | 'bloqueado'. Tras 5 fallos seguidos nadie entra durante 15 minutos. */
+function estadoClave(clave) {
+  var cache = CacheService.getScriptCache();
+  var fallos = Number(cache.get('fallos-clave') || 0);
+  if (fallos >= MAX_FALLOS_CLAVE) return 'bloqueado';
+  var guardada = PropertiesService.getScriptProperties().getProperty('CLAVE_ADMIN');
+  if (!!guardada && iguales(clave === undefined || clave === null ? '' : clave, guardada)) {
+    if (fallos) cache.remove('fallos-clave');
+    return 'ok';
+  }
+  cache.put('fallos-clave', String(fallos + 1), BLOQUEO_CLAVE_SEG);
+  return 'mal';
+}
+
+function claveValida(clave) { return estadoClave(clave) === 'ok'; }
 
 /* Las columnas nuevas se agregan SIEMPRE al final: así las filas que ya
    están en la hoja no se descuadran. Por eso 'Cupón', 'Descuento %' y
@@ -51,6 +84,183 @@ var ENCABEZADOS = [
 
 var ANCHOS = [140, 90, 190, 110, 120, 210, 100, 260, 420, 80, 90, 100, 110, 200,
               110, 100, 140, 260, 260, 240, 190];
+
+/* ── Utilidades de seguridad ────────────────────────────────────────── */
+
+/** Texto limpio para escribir en la hoja o en un correo: sin saltos de línea y
+ *  sin que Google Sheets lo tome por una fórmula (un texto que empiece por
+ *  = + - @ se ejecutaría al abrir la hoja). */
+function txt(v, max) {
+  var t = String(v === undefined || v === null ? '' : v)
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max || 200);
+  return /^[=+\-@]/.test(t) ? "'" + t : t;
+}
+
+/** Límite de frecuencia: true si todavía cabe otra, false si ya se pasó. */
+function limitar(clave, max, segundos) {
+  var cache = CacheService.getScriptCache();
+  var k = 'lim-' + String(clave).slice(0, 200);
+  var n = Number(cache.get(k) || 0);
+  if (n >= max) return false;
+  cache.put(k, String(n + 1), segundos);
+  return true;
+}
+
+/** Tipo REAL del archivo según sus primeros bytes (no el que declare el
+ *  navegador). Devuelve el tipo o null si no es imagen ni PDF permitido. */
+function detectarTipo(b) {
+  if (!b || b.length < 12) return null;
+  function es(desde, cod) { for (var i = 0; i < cod.length; i++) if ((b[desde + i] & 255) !== cod[i]) return false; return true; }
+  if (es(0, [0xFF, 0xD8, 0xFF])) return 'image/jpeg';
+  if (es(0, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) return 'image/png';
+  if (es(0, [0x25, 0x50, 0x44, 0x46, 0x2D])) return 'application/pdf';
+  if (es(0, [0x52, 0x49, 0x46, 0x46]) && es(8, [0x57, 0x45, 0x42, 0x50])) return 'image/webp';
+  if (es(4, [0x66, 0x74, 0x79, 0x70]) && /^(heic|heix|hevc|heim|mif1|msf1|heif)$/.test(String.fromCharCode(b[8] & 255, b[9] & 255, b[10] & 255, b[11] & 255))) return 'image/heic';
+  return null;
+}
+var EXT_TIPO = { 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'image/webp': 'webp', 'image/heic': 'heic' };
+var MAX_ARCHIVO = 10 * 1024 * 1024;     // 10 MB ya decodificado
+
+/** Decodifica "data:...;base64,XXXX" y comprueba tamaño y tipo real. → { bytes, tipo } o null */
+function leerArchivoData(datos) {
+  var partes = String(datos || '').match(/^data:[^;,]*;base64,([\s\S]+)$/);
+  if (!partes) return null;
+  var bytes;
+  try { bytes = Utilities.base64Decode(partes[1]); } catch (err) { return null; }
+  if (!bytes.length || bytes.length > MAX_ARCHIVO) return null;
+  var tipo = detectarTipo(bytes);
+  return tipo ? { bytes: bytes, tipo: tipo } : null;
+}
+
+/** Catálogo y tasa del sitio publicado: la verdad con la que se recalcula todo. */
+var URL_SITIO = 'https://svr-venezuela.com/';
+
+function leerDelSitio(ruta, cacheKey, segundos, reducir) {
+  var cache = CacheService.getScriptCache();
+  var vivo = cache.get(cacheKey);
+  if (vivo) { try { return JSON.parse(vivo); } catch (e) { /* se vuelve a pedir */ } }
+  var props = PropertiesService.getScriptProperties();
+  try {
+    var r = UrlFetchApp.fetch(URL_SITIO + ruta + '?v=' + new Date().getTime(), { muteHttpExceptions: true });
+    if (r.getResponseCode() === 200) {
+      var obj = reducir(JSON.parse(r.getContentText()));
+      if (obj) {
+        var t = JSON.stringify(obj);
+        cache.put(cacheKey, t, segundos);
+        if (props.getProperty('RESPALDO_' + cacheKey) !== t) props.setProperty('RESPALDO_' + cacheKey, t);
+        return obj;
+      }
+    }
+  } catch (err) { /* sigue con la última copia buena */ }
+  try { return JSON.parse(props.getProperty('RESPALDO_' + cacheKey) || 'null'); } catch (e2) { return null; }
+}
+
+/** { slug: { sku, nombre, presentacion, precio } } */
+function catalogo() {
+  return leerDelSitio('products.json', 'CATALOGO', 600, function (j) {
+    var out = {}, n = 0;
+    ((j && j.productos) || []).forEach(function (p) {
+      if (p && /^[a-z0-9][a-z0-9-]{1,58}$/.test(String(p.slug)) && precioValido(p.precio) !== null) {
+        out[p.slug] = { sku: String(p.sku || ''), nombre: String(p.nombre || ''), presentacion: String(p.presentacion || ''), precio: precioValido(p.precio) };
+        n++;
+      }
+    });
+    return n ? out : null;
+  });
+}
+
+/** { tasas: [tasa de hoy, tasa del día siguiente si ya está publicada] } */
+function tasasDelSitio() {
+  return leerDelSitio('tasa.json', 'TASA', 300, function (j) {
+    var t = [];
+    if (j && Number(j.tasa) > 0) t.push(Number(j.tasa));
+    if (j && j.siguiente && Number(j.siguiente.tasa) > 0) t.push(Number(j.siguiente.tasa));
+    return t.length ? { tasas: t } : null;
+  });
+}
+
+/**
+ * Valida el pedido que manda el navegador y recalcula el total con los
+ * precios reales. Devuelve { ok:false, error } o { ok:true, p:{…} } con los
+ * datos ya limpios y verificados.
+ */
+var MAX_LINEAS = 24;
+var MAX_CANTIDAD = 50;
+var ENTREGAS = ['Delivery gratis en Caracas', 'Envío nacional (cobro a destino)'];
+var TRANSPORTES = ['Zoom', 'MRW', 'Tealca'];
+
+function prepararPedido(d) {
+  var nombre = txt(d.nombre, 80), cedula = txt(d.cedula, 20), telefono = txt(d.telefono, 20), destino = txt(d.destino, 200);
+  var entrega = String(d.entrega || '');
+  if (nombre.length < 3 || cedula.replace(/\D/g, '').length < 6 || telefono.replace(/\D/g, '').length < 10 || destino.length < 3) return { ok: false, error: 'datos' };
+  if (ENTREGAS.indexOf(entrega) === -1) return { ok: false, error: 'entrega' };
+  var nacional = entrega === ENTREGAS[1];
+  var transporte = nacional ? txt(d.transporte, 10) : '';
+  if (nacional && TRANSPORTES.indexOf(transporte) === -1) return { ok: false, error: 'entrega' };
+
+  // Ubicación: obligatoria en delivery a Caracas, con el formato que genera la tienda.
+  var gps = String(d.gps || '');
+  if (gps && !/^https:\/\/www\.google\.com\/maps\?q=-?\d{1,3}\.\d{1,8},-?\d{1,3}\.\d{1,8}$/.test(gps)) return { ok: false, error: 'gps' };
+  if (!nacional && !gps) return { ok: false, error: 'gps' };
+
+  // Productos y cantidades: enteros de 1 a MAX_CANTIDAD, productos que existen.
+  if (!(d.items instanceof Array) || !d.items.length || d.items.length > MAX_LINEAS) return { ok: false, error: 'items' };
+  var cat = catalogo();
+  var porSlug = {}, orden = [];
+  for (var i = 0; i < d.items.length; i++) {
+    var it = d.items[i];
+    var slug = it && typeof it.slug === 'string' ? it.slug : '';
+    var cant = it ? it.cantidad : null;
+    if (!/^[a-z0-9][a-z0-9-]{1,58}$/.test(slug)) return { ok: false, error: 'items' };
+    if (typeof cant !== 'number' || cant % 1 !== 0 || cant < 1 || cant > MAX_CANTIDAD) return { ok: false, error: 'cantidad' };
+    if (cat && !cat[slug]) return { ok: false, error: 'items' };
+    if (!porSlug[slug]) { porSlug[slug] = 0; orden.push(slug); }
+    porSlug[slug] += cant;
+    if (porSlug[slug] > MAX_CANTIDAD) return { ok: false, error: 'cantidad' };
+  }
+
+  // Total con los precios reales (lista + cambios del admin), no con los del navegador.
+  var avisos = [];
+  var lineas = orden.map(function (slug) { return { slug: slug, cantidad: porSlug[slug] }; });
+  var total = null, unidades = 0, textoProductos = '';
+  if (cat) {
+    var cambios = leerPreciosCrudos();
+    total = 0;
+    textoProductos = lineas.map(function (l) {
+      var c = cat[l.slug], o = cambios[l.slug];
+      var precio = (o && precioValido(o.p) !== null) ? precioValido(o.p) : c.precio;
+      var oferta = (o && o.a && o.a > precio) ? ' (oferta -' + Math.round((1 - precio / o.a) * 100) + '%)' : '';
+      total += precio * l.cantidad; unidades += l.cantidad;
+      return l.cantidad + ' × ' + c.sku + ' ' + c.nombre + ' ' + c.presentacion + oferta;
+    }).join(' | ');
+    total = redondear2(total);
+    var delCliente = Number(d.totalUsd);
+    if (!isFinite(delCliente) || Math.abs(delCliente - total) > 0.01) {
+      avisos.push('TOTAL DEL NAVEGADOR DISTINTO: el cliente mandó $' + txt(d.totalUsd, 12) + ' y el servidor calcula $' + total.toFixed(2));
+    }
+  } else {
+    // El sitio no respondió ni hay copia guardada: el pedido no se pierde, pero se marca.
+    lineas.forEach(function (l) { unidades += l.cantidad; });
+    textoProductos = txt(d.productos, 400);
+    total = Number(d.totalUsd) > 0 ? redondear2(Number(d.totalUsd)) : '';
+    avisos.push('TOTAL SIN VERIFICAR: no se pudo leer el catálogo del sitio');
+  }
+
+  // Tasa: la del sitio (hoy o la del día siguiente); la del navegador solo si es creíble.
+  var ts = tasasDelSitio(), tasa = Number(d.tasa);
+  if (ts) {
+    var base = ts.tasas[0];
+    var coincide = isFinite(tasa) && tasa > 0 && ts.tasas.some(function (t) { return Math.abs(t - tasa) / t < 0.02; });
+    if (!coincide) { if (d.tasa) avisos.push('Tasa del navegador fuera de rango: se usó ' + base); tasa = base; }
+  } else if (!(isFinite(tasa) && tasa > 0)) { tasa = ''; }
+  var totalBs = (total !== '' && tasa !== '') ? redondear2(total * tasa) : '';
+
+  return { ok: true, p: {
+    nombre: nombre, cedula: cedula, telefono: telefono, entrega: entrega, transporte: transporte, destino: destino,
+    gps: gps, lineas: lineas, productos: textoProductos, unidades: unidades, totalUsd: total,
+    tasa: tasa === '' ? '' : tasa, totalBs: totalBs, avisos: avisos, fueraDeHorario: txt(d.fueraDeHorario, 80)
+  } };
+}
 
 /**
  * Devuelve la hoja de pedidos. La primera vez la crea en tu Drive y
@@ -113,24 +323,18 @@ function carpetaComprobantes() {
 }
 
 /**
- * Guarda el comprobante y devuelve { archivo, url } o null si no vino
- * ninguno. Nunca lanza: un problema con la imagen no debe tumbar el pedido.
+ * Guarda el comprobante (ya validado por leerArchivoData: es de verdad una
+ * imagen o un PDF y pesa menos de 10 MB) y devuelve { archivo, url }.
+ * Nunca lanza: un problema con Drive no debe tumbar el pedido.
  */
-function guardarComprobante(datos, nombreCliente) {
-  if (!datos) return { vacio: true };
+function guardarComprobante(archivoLeido, nombreCliente) {
+  if (!archivoLeido) return { vacio: true };
   try {
-    // Viene como "data:image/jpeg;base64,XXXX"
-    var partes = String(datos).match(/^data:([^;]+);base64,([\s\S]+)$/);
-    if (!partes) return { error: 'formato no reconocido' };
-
-    var tipo = partes[1];
-    var bytes = Utilities.base64Decode(partes[2]);
-    var ext = tipo.indexOf('png') > -1 ? 'png' :
-              tipo.indexOf('pdf') > -1 ? 'pdf' : 'jpg';
+    var ext = EXT_TIPO[archivoLeido.tipo];
     var sello = Utilities.formatDate(new Date(), 'America/Caracas', 'yyyy-MM-dd HH-mm');
-    var nombre = sello + ' - ' + String(nombreCliente || 'cliente').slice(0, 40) + '.' + ext;
+    var nombre = sello + ' - ' + String(nombreCliente || 'cliente').replace(/[\\/:*?"<>|]/g, '').slice(0, 40) + '.' + ext;
 
-    var blob = Utilities.newBlob(bytes, tipo, nombre);
+    var blob = Utilities.newBlob(archivoLeido.bytes, archivoLeido.tipo, nombre);
     var archivo = carpetaComprobantes().createFile(blob);
     return { archivo: archivo, url: archivo.getUrl() };
   } catch (err) {
@@ -190,8 +394,8 @@ function sembrarInventario(productos) {
   var nuevas = [];
   for (var i = 0; i < productos.length; i++) {
     var p = productos[i];
-    if (!p || !p.slug || inv[p.slug]) continue;
-    nuevas.push([p.nombre || '', p.sku || '', p.slug, '', '']);
+    if (!p || !/^[a-z0-9][a-z0-9-]{1,58}$/.test(String(p.slug)) || inv[p.slug]) continue;
+    nuevas.push([txt(p.nombre, 80), txt(p.sku, 30), p.slug, '', '']);
   }
   if (nuevas.length) {
     h.getRange(h.getLastRow() + 1, 1, nuevas.length, INV_ENCABEZADOS.length).setValues(nuevas);
@@ -237,9 +441,11 @@ function descontarStock(items) {
       var reg = inv[it.slug];
       if (!reg || reg.stock === null) continue;      // sin control: no se toca
 
-      var quedan = reg.stock - it.cantidad;
+      var cant = Math.floor(Number(it.cantidad));
+      if (!isFinite(cant) || cant < 1) continue;      // defensa extra: nunca suma ni resta algo raro
+      var quedan = reg.stock - cant;
       if (quedan < 0) {
-        faltantes.push(it.slug + ' (pidió ' + it.cantidad + ', había ' + reg.stock + ')');
+        faltantes.push(it.slug + ' (pidió ' + cant + ', había ' + reg.stock + ')');
         quedan = 0;
       }
       h.getRange(reg.fila, 4).setValue(quedan);
@@ -430,7 +636,6 @@ var SORTEO_ABIERTO = true;
 var SORTEO_HOJA = 'Sorteo Blua';
 var SORTEO_CARPETA = 'SVR — Sorteo Blua (facturas)';
 var SORTEO_ENCABEZADOS = ['Fecha', 'N.º', 'Nombre y apellido', 'Zona de Caracas', 'Correo', 'Factura', 'Revisión'];
-var SORTEO_TIPOS = /^(image\/(jpeg|png|webp|heic|heif)|application\/pdf)$/;
 
 function hojaSorteo() {
   var libro = obtenerHoja().getParent();
@@ -456,20 +661,21 @@ function registrarSorteo(d) {
   if (!SORTEO_ABIERTO) return { ok: false, error: 'cerrado' };
   if (d.sitio) return { ok: true, numero: 0 };          // campo trampa lleno: es un robot, no se guarda nada
 
-  var nombre = String(d.nombre || '').trim().replace(/\s+/g, ' ').slice(0, 80);
-  var zona = String(d.zona || '').trim().slice(0, 70);
+  var nombre = txt(d.nombre, 80);
+  var zona = txt(d.zona, 70);
   var correo = String(d.correo || '').trim().toLowerCase().slice(0, 100);
   if (nombre.split(' ').length < 2) return { ok: false, error: 'nombre' };
   if (!zona) return { ok: false, error: 'zona' };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@.]{2,}$/.test(correo)) return { ok: false, error: 'correo' };
   if (d.acepta !== true) return { ok: false, error: 'acepta' };
 
-  // La factura llega como "data:image/jpeg;base64,XXXX"
-  var partes = String((d.factura && d.factura.datos) || '').match(/^data:([^;]+);base64,([\s\S]+)$/);
-  if (!partes || !SORTEO_TIPOS.test(partes[1])) return { ok: false, error: 'factura' };
-  var bytes;
-  try { bytes = Utilities.base64Decode(partes[2]); } catch (err) { return { ok: false, error: 'factura' }; }
-  if (!bytes.length || bytes.length > 10 * 1024 * 1024) return { ok: false, error: 'factura' };
+  // La factura llega como "data:image/jpeg;base64,XXXX": se comprueba el tipo REAL, no el declarado.
+  var f = leerArchivoData(d.factura && d.factura.datos);
+  if (!f) return { ok: false, error: 'factura' };
+  var bytes = f.bytes, tipo = f.tipo;
+
+  // Frecuencia: a lo más 3 participaciones por correo cada hora y 60 en total cada 10 minutos.
+  if (!limitar('sorteo-correo-' + correo, 3, 3600) || !limitar('sorteo-global', 60, 600)) return { ok: false, error: 'limite' };
 
   // El número se asigna con candado: dos participaciones a la vez no se pisan.
   var lock = LockService.getScriptLock();
@@ -477,11 +683,9 @@ function registrarSorteo(d) {
   try {
     var hoja = hojaSorteo();
     var numero = Math.max(0, hoja.getLastRow() - 1) + 1;
-    var tipo = partes[1];
-    var ext = tipo === 'application/pdf' ? 'pdf' : tipo === 'image/png' ? 'png' :
-              tipo === 'image/webp' ? 'webp' : /hei[cf]/.test(tipo) ? 'heic' : 'jpg';
+    var ext = EXT_TIPO[tipo];
     var archivo = carpetaSorteo().createFile(
-      Utilities.newBlob(bytes, tipo, 'N' + ('000' + numero).slice(-4) + ' - ' + nombre.slice(0, 40) + '.' + ext));
+      Utilities.newBlob(bytes, tipo, 'N' + ('000' + numero).slice(-4) + ' - ' + nombre.replace(/[\\/:*?"<>|']/g, '').slice(0, 40) + '.' + ext));
     var fecha = Utilities.formatDate(new Date(), 'America/Caracas', 'yyyy-MM-dd HH:mm');
     hoja.appendRow([fecha, numero, nombre, zona, correo, archivo.getUrl(), '']);
     SpreadsheetApp.flush();
@@ -528,6 +732,13 @@ function doPost(e) {
   try {
     var d = JSON.parse(e.postData.contents);
 
+    // La pantalla de administración comprueba la clave al entrar (por POST: así no queda en la dirección).
+    if (d.accion === 'entrar') {
+      var est = estadoClave(d.clave);
+      return responder(est === 'ok' ? { ok: true, agotados: leerAgotados(), precios: preciosPublicos() }
+                                    : { ok: false, error: est === 'bloqueado' ? 'bloqueado' : 'clave' });
+    }
+
     // Cambio de disponibilidad desde la pantalla de administración.
     if (d.accion === 'agotados') {
       if (!claveValida(d.clave)) {
@@ -561,37 +772,51 @@ function doPost(e) {
     // vieja pidiendo algo que ya se quitó), se rechaza: no crea una fila.
     if (d.accion) return responder({ ok: false, error: 'accion' });
 
+    // 1) Se valida todo y se recalcula el total ANTES de tocar la hoja, el inventario o Drive.
+    var v = prepararPedido(d);
+    if (!v.ok) return responder(v);
+    var p = v.p;
+
+    // 2) El comprobante es obligatorio y tiene que ser de verdad una imagen o un PDF.
+    var archivoComp = leerArchivoData(d.comprobante);
+    if (!archivoComp) return responder({ ok: false, error: 'comprobante' });
+
+    // 3) Frecuencia: 5 pedidos por hora por cliente y 40 cada 10 minutos en total.
+    var quien = p.cedula.replace(/\D/g, '') + '-' + p.telefono.replace(/\D/g, '');
+    if (!limitar('pedido-' + quien, 5, 3600) || !limitar('pedidos-global', 40, 600)) return responder({ ok: false, error: 'limite' });
+
     var hoja = obtenerHoja();
 
     // Se descuenta el stock ANTES de escribir la fila, para que el aviso
     // de faltantes quede registrado junto al pedido.
-    var desc = descontarStock(d.items || []);
-    var avisoStock = desc.faltantes.length
+    var desc = descontarStock(p.lineas);
+    var avisoStock = (desc.faltantes.length
       ? 'STOCK INSUFICIENTE: ' + desc.faltantes.join(' · ')
-      : (desc.error ? 'No se pudo descontar: ' + desc.error : '');
+      : (desc.error ? 'No se pudo descontar: ' + desc.error : ''));
+    if (p.avisos.length) avisoStock = (avisoStock ? avisoStock + ' · ' : '') + p.avisos.join(' · ');
 
-    var comp = guardarComprobante(d.comprobante, d.nombre);
+    var comp = guardarComprobante(archivoComp, p.nombre);
 
     hoja.appendRow([
-      d.fecha || new Date().toLocaleString('es-VE'),
+      Utilities.formatDate(new Date(), 'America/Caracas', 'dd/MM/yyyy, HH:mm:ss'),
       'Nuevo',
-      d.nombre || '',
-      d.cedula || '',
-      d.telefono || '',
-      d.entrega || '',
-      d.transporte || '',
-      d.destino || '',
-      d.productos || '',
-      d.unidades || '',
-      d.totalUsd || '',
-      d.tasa || '',
-      d.totalBs || '',
+      p.nombre,
+      p.cedula,
+      p.telefono,
+      p.entrega,
+      p.transporte,
+      p.destino,
+      p.productos,
+      p.unidades,
+      p.totalUsd,
+      p.tasa,
+      p.totalBs,
       '',                         // Notas
       '', '', '',                 // Cupón · Descuento % · Total con descuento (reservadas, ver ENCABEZADOS)
-      d.gps || '',
+      p.gps,
       (comp && comp.url) || '',
       avisoStock,
-      d.fueraDeHorario || ''
+      p.fueraDeHorario
     ]);
 
     // Resalta la fila nueva para que salte a la vista.
@@ -599,7 +824,7 @@ function doPost(e) {
     hoja.getRange(n, 1, 1, ENCABEZADOS.length).setBackground('#fff4f6');
     hoja.getRange(n, 2).setFontWeight('bold').setFontColor('#d0405b');
 
-    avisarPorCorreo(d, hoja.getParent().getUrl(), (comp && comp.url) ? comp : null);
+    avisarPorCorreo(p, hoja.getParent().getUrl(), (comp && comp.url) ? comp : null);
 
     return responder({ ok: true, fila: n,
       comprobante: (comp && comp.url) || '',
@@ -611,8 +836,8 @@ function doPost(e) {
 }
 
 /**
- * Al abrir la URL en el navegador confirma que está activo y da el
- * enlace de la hoja, para no tener que buscarla en Drive.
+ * Al abrir la URL en el navegador confirma que está activo. El enlace de la
+ * hoja ya no se muestra aquí (cualquiera puede abrir esta dirección).
  */
 function doGet(e) {
   var accion = (e && e.parameter && e.parameter.accion) || '';
@@ -630,24 +855,14 @@ function doGet(e) {
 
   // La pantalla de administración comprueba la clave al entrar.
   if (accion === 'entrar') {
-    var bien = claveValida(e.parameter.clave);
-    return responder(bien ? { ok: true, agotados: leerAgotados(), precios: preciosPublicos() }
-                          : { ok: false, error: 'clave' });
+    // Compatibilidad con la pantalla vieja; la nueva entra por POST (la clave no queda en la dirección).
+    var est = estadoClave(e.parameter.clave);
+    return responder(est === 'ok' ? { ok: true, agotados: leerAgotados(), precios: preciosPublicos() }
+                                  : { ok: false, error: est === 'bloqueado' ? 'bloqueado' : 'clave' });
   }
 
-  try {
-    var hoja = obtenerHoja();
-    var pedidos = Math.max(0, hoja.getLastRow() - 1);
-    return ContentService.createTextOutput(
-      'Receptor de pedidos SVR activo.\n\n' +
-      'Pedidos recibidos: ' + pedidos + '\n' +
-      'Agotados: ' + (leerAgotados().length || 'ninguno') + '\n' +
-      'Hoja: ' + hoja.getParent().getUrl()
-    ).setMimeType(ContentService.MimeType.TEXT);
-  } catch (err) {
-    return ContentService.createTextOutput('Error: ' + err)
-      .setMimeType(ContentService.MimeType.TEXT);
-  }
+  // Página pública: solo confirma que el receptor está activo (no revela la hoja ni cuántos pedidos hay).
+  return ContentService.createTextOutput('Receptor de pedidos SVR activo.').setMimeType(ContentService.MimeType.TEXT);
 }
 
 /**
@@ -655,28 +870,29 @@ function doGet(e) {
  */
 var CORREOS = 'santa.requiz@jmedicalcorp.com';
 
-function avisarPorCorreo(d, urlHoja, comp) {
+function avisarPorCorreo(p, urlHoja, comp) {
   if (!CORREOS) return;
   try {
     var cuerpo =
       'Pedido nuevo en la tienda\n\n' +
-      'Cliente:    ' + d.nombre + '\n' +
-      'Cédula:     ' + d.cedula + '\n' +
-      'Teléfono:   ' + d.telefono + '\n\n' +
-      'Entrega:    ' + d.entrega + '\n' +
-      (d.transporte ? 'Transporte: ' + d.transporte + '\n' : '') +
-      'Destino:    ' + d.destino + '\n' +
-      (d.gps ? 'Ubicación:  ' + d.gps + '\n' : '') + '\n' +
-      'Productos:\n  ' + String(d.productos).split(' | ').join('\n  ') + '\n\n' +
-      'Total:      $' + d.totalUsd +
-      (d.totalBs ? '  (Bs ' + d.totalBs + ' a tasa ' + d.tasa + ')' : '') + '\n' +
+      'Cliente:    ' + p.nombre + '\n' +
+      'Cédula:     ' + p.cedula + '\n' +
+      'Teléfono:   ' + p.telefono + '\n\n' +
+      'Entrega:    ' + p.entrega + '\n' +
+      (p.transporte ? 'Transporte: ' + p.transporte + '\n' : '') +
+      'Destino:    ' + p.destino + '\n' +
+      (p.gps ? 'Ubicación:  ' + p.gps + '\n' : '') + '\n' +
+      'Productos:\n  ' + String(p.productos).split(' | ').join('\n  ') + '\n\n' +
+      'Total:      $' + p.totalUsd +
+      (p.totalBs ? '  (Bs ' + p.totalBs + ' a tasa ' + p.tasa + ')' : '') + '\n' +
+      (p.avisos.length ? '\nOJO: ' + p.avisos.join(' · ') + '\n' : '') +
       (comp ? '\nComprobante de pago adjunto.\n' + comp.url + '\n' :
-              '\nSin comprobante: el pago se coordina por WhatsApp.\n') + '\n' +
+              '\nNo se pudo guardar el comprobante: pídelo por WhatsApp.\n') + '\n' +
       urlHoja;
 
     var correo = {
       to: CORREOS,
-      subject: 'Pedido nuevo — ' + d.nombre + ' — $' + d.totalUsd +
+      subject: 'Pedido nuevo — ' + p.nombre + ' — $' + p.totalUsd +
                (comp ? ' — con comprobante' : ''),
       body: cuerpo
     };
@@ -700,6 +916,18 @@ function responder(obj) {
 function crearHojaAhora() {
   var hoja = obtenerHoja();
   Logger.log('Hoja lista: ' + hoja.getParent().getUrl());
+}
+
+/**
+ * ⚠️ CÓRREME UNA VEZ desde el editor (elige «autorizarPermisos» arriba y
+ * dale a Ejecutar) después de pegar esta versión: pide el permiso nuevo para
+ * leer el catálogo y la tasa del sitio. Sin él los pedidos siguen entrando,
+ * pero con el aviso «TOTAL SIN VERIFICAR».
+ */
+function autorizarPermisos() {
+  var cat = catalogo(), t = tasasDelSitio();
+  Logger.log('Catálogo leído: ' + (cat ? Object.keys(cat).length + ' productos' : 'NO SE PUDO LEER'));
+  Logger.log('Tasa leída: ' + (t ? t.tasas.join(' / ') : 'NO SE PUDO LEER'));
 }
 
 /**
