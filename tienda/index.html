@@ -1504,6 +1504,7 @@
   let CATALOGO = [];
   let INVENTARIO = {};        // slug -> unidades · ausente = sin control
   let TASA = null;
+  let TASA_HOY = null, TASA_SIG = null;   // la de hoy y la del día siguiente (si el BCV ya la publicó)
   let carrito = {};          // slug -> cantidad
 
   /* ── Formato ─────────────────────────────────────────────────── */
@@ -1585,7 +1586,11 @@
       return;
     }
     CATALOGO = cat.productos;
-    if (tasa && tasa.tasa > 0) TASA = tasa;
+    if (tasa && tasa.tasa > 0) {
+      TASA_HOY = tasa;
+      if (tasa.siguiente && tasa.siguiente.tasa > 0 && tasa.siguiente.fecha > tasa.fecha) TASA_SIG = { moneda: 'VES', fuente: 'BCV', tasa: tasa.siguiente.tasa, fecha: tasa.siguiente.fecha };
+      TASA = tasaPorHora();
+    }
 
     // Precios y agotados vigentes. Quien ya visitó la tienda usa los de la última vez al instante; en la
     // primera visita se espera un momento a que lleguen, para no mostrar un precio viejo.
@@ -1604,6 +1609,7 @@
     pintarCarrito();
     actualizarSchema();
     refrescarTasa();
+    setInterval(revisarTasaPorHora, 30000);   // a las 5:00 pm cambia sola, aunque la página siga abierta
     // Cuando llegan (o si llegaron tarde) se aplican y, si algo cambió, se vuelve a dibujar.
     extras.then(d => {
       if (!d || d === primeros) return;
@@ -1652,6 +1658,20 @@
     return cambio;
   }
 
+  /* Después de las 5:00 pm (hora de Venezuela) ya no se factura el mismo día:
+     los bolívares salen a la tasa del día siguiente, si el BCV ya la publicó.
+     Si todavía no, se sigue con la de hoy y se cambia apenas aparece. */
+  const HORA_CORTE_TASA = 17;
+  function tasaPorHora() {
+    return (TASA_SIG && horaVenezuela().hora >= HORA_CORTE_TASA) ? TASA_SIG : TASA_HOY;
+  }
+  function revisarTasaPorHora() {
+    const t = tasaPorHora();
+    if (!t || (TASA && t.tasa === TASA.tasa && t.fecha === TASA.fecha)) return;
+    TASA = t;
+    pintarNotaTasa(); render(); pintarCarrito();
+  }
+
   async function refrescarTasa() {
     try {
       const r = await fetch('https://ve.dolarapi.com/v1/dolares/oficial', { cache: 'no-store' });
@@ -1660,8 +1680,10 @@
       const t = Number(d && d.promedio);
       const fecha = String((d && d.fechaActualizacion) || '').slice(0, 10);
       if (!(t > 0) || !fecha) return;
-      if (TASA && fecha <= TASA.fecha) return;
-      TASA = { moneda: 'VES', fuente: 'BCV', tasa: t, fecha: fecha };
+      if (TASA_HOY && fecha <= TASA_HOY.fecha) return;
+      TASA_HOY = { moneda: 'VES', fuente: 'BCV', tasa: t, fecha: fecha };
+      if (TASA_SIG && TASA_SIG.fecha <= fecha) TASA_SIG = null;
+      TASA = tasaPorHora();
       pintarNotaTasa(); render(); pintarCarrito();
     } catch (e) { /* queda la tasa del archivo */ }
   }

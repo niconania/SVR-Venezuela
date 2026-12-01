@@ -14,8 +14,13 @@ on:
     - cron: '30 10 * * *'    # 06:30 am
     - cron: '30 13 * * *'    # 09:30 am
     - cron: '30 17 * * *'    # 01:30 pm
+    - cron: '30 19 * * *'    # 03:30 pm
     - cron: '30 20 * * *'    # 04:30 pm
+    - cron: '15 21 * * *'    # 05:15 pm: el BCV suele publicar la del día siguiente por la tarde
+    - cron: '15 22 * * *'    # 06:15 pm
     - cron: '30 23 * * *'    # 07:30 pm
+    - cron: '30 0 * * *'     # 08:30 pm
+    - cron: '30 2 * * *'     # 10:30 pm
   workflow_dispatch:         # permite ejecutarlo a mano desde la pestaña Actions
     inputs:
       forzar:

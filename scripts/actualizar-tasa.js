@@ -12,6 +12,13 @@
    durante el sábado y el domingo, la tienda cobra ya a la tasa del lunes. Los
    demás días no se adelanta nada: la de mañana espera a las 12:00 am.
 
+   Después de las 5:00 pm (pedido del cliente, 1-dic-2026): como pasado el
+   horario ya no se factura el mismo día, la tienda muestra en bolívares la
+   tasa del día siguiente. Aquí solo se deja anotada en «siguiente» la próxima
+   tasa ya publicada por el BCV (si la hay); es la tienda la que decide, a
+   las 5:00 pm en punto, si la usa. Si el BCV aún no la publicó a esa hora,
+   la tienda sigue con la de hoy y la toma apenas aparece.
+
    En cada ejecución:
    · Consulta el histórico de DolarAPI y, de respaldo, su tasa vigente, con
      reintentos y tiempo límite.
@@ -99,6 +106,18 @@ function desdeActual(obj) {
   return lectura(obj && obj.promedio, String((obj && obj.fechaActualizacion) || '').slice(0, 10));
 }
 
+// La próxima tasa ya publicada: la de fecha más cercana por encima de la vigente.
+function siguienteDe(lista, vigente) {
+  let sig = null;
+  for (const e of Array.isArray(lista) ? lista : []) {
+    if (!e || !FECHA_OK.test(String(e.fecha)) || e.fecha <= vigente.fecha) continue;
+    if (!(Number(e.promedio) > 0)) continue;
+    if (e.promedio < vigente.tasa / 2 || e.promedio > vigente.tasa * 2) continue;      // no creíble
+    if (!sig || e.fecha < sig.fecha) sig = { tasa: Number(e.promedio), fecha: e.fecha };
+  }
+  return sig;
+}
+
 /* ── tasa.json actual (si falta o está dañado, se vuelve a crear) ──── */
 function leerPrevio() {
   try {
@@ -120,9 +139,12 @@ async function main() {
     ['DolarAPI actual',    URL_ACT,  desdeActual]
   ];
   const lecturas = [];
+  let historico = null;
   for (const [nombre, url, leer] of fuentes) {
     try {
-      const l = leer(await pedirJSON(url));
+      const crudo = await pedirJSON(url);
+      if (url === URL_HIST) historico = crudo;
+      const l = leer(crudo);
       lecturas.push({ nombre, ...l });
       console.log(`✓ ${nombre}: ${l.tasa} (fecha valor ${l.fecha})`);
     } catch (e) {
@@ -163,7 +185,12 @@ async function main() {
   const nueva = !previo || mejor.fecha > previo.fecha || (mejor.fecha === previo.fecha && mejor.tasa !== previo.tasa);
   const latido = FORZAR || !previo || !previo.verificado || String(previo.verificado).slice(0, 10) !== HOY;
 
-  if (!nueva && !latido) {
+  const vigente = nueva ? mejor : previo;
+  const sig = siguienteDe(historico, vigente);
+  const sigPrevio = previo && previo.siguiente ? previo.siguiente : null;
+  const sigCambio = JSON.stringify(sig) !== JSON.stringify(sigPrevio && sigPrevio.fecha > vigente.fecha ? { tasa: sigPrevio.tasa, fecha: sigPrevio.fecha } : null);
+
+  if (!nueva && !latido && !sigCambio) {
     console.log(`Sin cambios: la tasa vigente sigue siendo ${previo.tasa} (${previo.fecha}) y ya se verificó hoy.`);
     return 0;
   }
@@ -176,10 +203,12 @@ async function main() {
     actualizado: nueva ? mejor.fecha + 'T00:00:00-04:00' : (previo.actualizado || previo.fecha + 'T00:00:00-04:00'),
     verificado:  SELLO_AHORA
   };
+  if (sig) salida.siguiente = sig;
   fs.writeFileSync(ARCHIVO, JSON.stringify(salida, null, 2) + '\n');
   console.log(nueva
     ? `✓ Tasa nueva: ${salida.tasa} Bs/USD, fecha valor ${salida.fecha}.`
     : `✓ La tasa sigue en ${salida.tasa} (${salida.fecha}); se anota la verificación de hoy.`);
+  console.log(sig ? `  Tasa siguiente ya publicada: ${sig.tasa} (${sig.fecha}).` : '  Aún no hay tasa siguiente publicada.');
   return 0;
 }
 
