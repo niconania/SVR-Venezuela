@@ -1,0 +1,11 @@
+# Nunca al repositorio (es PÚBLICO y GitHub Pages publica todo lo que haya en él)
+scripts/sedes-farmatodo.py
+_ps.html
+_prueba-stock.html
+.env
+.env.*
+*.pem
+*.key
+.claude/settings.local.json
+.DS_Store
+**/.DS_Store
