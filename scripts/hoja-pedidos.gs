@@ -1131,17 +1131,18 @@ function informeLineas(pedido, cat) {
 
 /** Suma los pedidos entre desde (incluido) y hasta (excluido). */
 function informeResumen(pedidos, desde, hasta, cat) {
-  var r = { pedidos: 0, unidades: 0, total: 0, bs: 0, productos: {}, lista: [] };
+  var r = { pedidos: 0, unidades: 0, total: 0, bs: 0, base: 0, productos: {}, lista: [] };
   pedidos.forEach(function (p) {
     if (p.t < desde || p.t >= hasta) return;
     r.pedidos++; r.unidades += p.unidades; r.total += p.total; r.bs += p.bs;
+    r.base += redondear2(p.total / (1 + INFORME_IVA));   // el IVA se separa pedido por pedido, como en una factura
     r.lista.push(p);
     informeLineas(p, cat).forEach(function (l) {
       var x = r.productos[l.clave] || (r.productos[l.clave] = { nombre: l.nombre, linea: l.linea, u: 0, m: 0 });
       x.u += l.cant; x.m += l.monto;
     });
   });
-  r.total = redondear2(r.total); r.bs = redondear2(r.bs);
+  r.total = redondear2(r.total); r.bs = redondear2(r.bs); r.base = redondear2(r.base);
   r.ticket = r.pedidos ? redondear2(r.total / r.pedidos) : 0;
   r.ranking = Object.keys(r.productos).map(function (k) { return r.productos[k]; })
     .sort(function (a, b) { return b.m - a.m || b.u - a.u; });
@@ -1167,7 +1168,7 @@ function informeCalcular(pedidos, cat, ahoraLocal) {
     var ini = Date.UTC(y, m, 1), fin = Math.min(Date.UTC(y, m + 1, 1), cierre);
     var r = informeResumen(pedidos, ini, fin, cat);
     r.clave = clave; r.enCurso = Date.UTC(y, m + 1, 1) > cierre;
-    r.base = redondear2(r.total / (1 + INFORME_IVA)); r.iva = redondear2(r.total - r.base);
+    r.iva = redondear2(r.total - r.base);
     r.estrella = r.ranking.slice().sort(function (a, b) { return b.u - a.u || b.m - a.m; })[0] || null;
     return r;
   });
