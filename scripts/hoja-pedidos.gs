@@ -25,6 +25,8 @@
  *     el permiso nuevo «conectarse a un servicio externo»: el script lee
  *     el catálogo y la tasa del sitio para calcular el total del pedido).
  *  6. Abre la URL /exec en el navegador: debe decir que está activo.
+ *  7. Informe semanal por correo: ver el apartado «INFORME SEMANAL DE VENTAS»
+ *     al final de este archivo (hay que ejecutar «instalarInformeSemanal» una vez).
  *
  * ── SEGURIDAD (auditoría del 1-dic-2026) ───────────────────────────
  * Este script recibe datos de cualquiera en internet, así que NO se fía
@@ -79,11 +81,12 @@ var ENCABEZADOS = [
   'Fecha', 'Estado', 'Nombre y apellido', 'Cédula', 'Teléfono',
   'Entrega', 'Transporte', 'Ciudad / Dirección',
   'Productos', 'Unidades', 'Total USD', 'Tasa BCV', 'Total Bs', 'Notas',
-  'Cupón', 'Descuento %', 'Total con descuento', 'Ubicación GPS', 'Comprobante', 'Aviso de stock', 'Fuera de horario'
+  'Cupón', 'Descuento %', 'Total con descuento', 'Ubicación GPS', 'Comprobante', 'Aviso de stock', 'Fuera de horario',
+  'Detalle de precios (SKU:cantidad:precio)'
 ];
 
 var ANCHOS = [140, 90, 190, 110, 120, 210, 100, 260, 420, 80, 90, 100, 110, 200,
-              110, 100, 140, 260, 260, 240, 190];
+              110, 100, 140, 260, 260, 240, 190, 260];
 
 /* ── Utilidades de seguridad ────────────────────────────────────────── */
 
@@ -222,7 +225,7 @@ function prepararPedido(d) {
   // Total con los precios reales (lista + cambios del admin), no con los del navegador.
   var avisos = [];
   var lineas = orden.map(function (slug) { return { slug: slug, cantidad: porSlug[slug] }; });
-  var total = null, unidades = 0, textoProductos = '';
+  var total = null, unidades = 0, textoProductos = '', detalle = [];
   if (cat) {
     var cambios = leerPreciosCrudos();
     total = 0;
@@ -231,6 +234,7 @@ function prepararPedido(d) {
       var precio = (o && precioValido(o.p) !== null) ? precioValido(o.p) : c.precio;
       var oferta = (o && o.a && o.a > precio) ? ' (oferta -' + Math.round((1 - precio / o.a) * 100) + '%)' : '';
       total += precio * l.cantidad; unidades += l.cantidad;
+      detalle.push(c.sku + ':' + l.cantidad + ':' + redondear2(precio).toFixed(2));   // lo que usa el informe semanal
       return l.cantidad + ' × ' + c.sku + ' ' + c.nombre + ' ' + c.presentacion + oferta;
     }).join(' | ');
     total = redondear2(total);
@@ -258,7 +262,8 @@ function prepararPedido(d) {
   return { ok: true, p: {
     nombre: nombre, cedula: cedula, telefono: telefono, entrega: entrega, transporte: transporte, destino: destino,
     gps: gps, lineas: lineas, productos: textoProductos, unidades: unidades, totalUsd: total,
-    tasa: tasa === '' ? '' : tasa, totalBs: totalBs, avisos: avisos, fueraDeHorario: txt(d.fueraDeHorario, 80)
+    tasa: tasa === '' ? '' : tasa, totalBs: totalBs, avisos: avisos, fueraDeHorario: txt(d.fueraDeHorario, 80),
+    detalle: detalle.join(';')
   } };
 }
 
@@ -816,7 +821,8 @@ function doPost(e) {
       p.gps,
       (comp && comp.url) || '',
       avisoStock,
-      p.fueraDeHorario
+      p.fueraDeHorario,
+      p.detalle
     ]);
 
     // Resalta la fila nueva para que salte a la vista.
@@ -947,4 +953,417 @@ function autorizarDrive() {
   Logger.log('✅ Listo. Carpeta: ' + carpeta.getUrl());
   Logger.log('Archivo de prueba (puedes borrarlo): ' + prueba.getUrl());
   return carpeta.getUrl();
+}
+
+
+/* ══════════════════════════════════════════════════════════════════════
+ *  INFORME SEMANAL DE VENTAS (cada viernes, por correo)
+ * ══════════════════════════════════════════════════════════════════════
+ *
+ * Cada viernes a las 6:00 pm (hora de Caracas) manda un correo con:
+ *   1. Los números de la semana (vendido, pedidos, unidades, ticket promedio)
+ *      comparados con la semana anterior.
+ *   2. Todo lo que se vendió en la semana, producto por producto.
+ *   3. La lista de pedidos de la semana (sin datos de clientes).
+ *   4. La tendencia de las últimas 8 semanas.
+ *   5. La contabilidad mes a mes: vendido, base sin IVA, IVA y bolívares.
+ *
+ * «Semana» = de un viernes 6:00 pm al siguiente viernes 6:00 pm. Un pedido
+ * que entra el viernes después de las 6 cuenta en la semana siguiente.
+ *
+ * Se calcula con la hoja de pedidos de la tienda, así que SOLO incluye las
+ * ventas de la página web (las de WhatsApp no pasan por la hoja). Se dejan
+ * fuera los pedidos de prueba, los anteriores a la reapertura de la tienda
+ * y los que en la columna «Estado» digan cancelado/anulado.
+ *
+ * CÓMO ACTIVARLO (una sola vez, después de pegar este archivo):
+ *   · Elige «vistaPreviaInforme» arriba y dale a Ejecutar: te manda el
+ *     informe SOLO a ti (el dueño del script), para que lo veas antes.
+ *   · Elige «instalarInformeSemanal» y dale a Ejecutar: acepta el permiso
+ *     nuevo («ver y administrar tus activadores») y queda programado.
+ *   · Para quitarlo: «desinstalarInformeSemanal».
+ * No hace falta crear una implementación nueva: los activadores usan
+ * el código guardado.
+ */
+var INFORME_CORREOS = 'daniel.cabral@jmedicalcorp.com';   // varios: sepáralos con coma
+var INFORME_HORA = 18;                  // cierre semanal: viernes 6:00 pm
+var INFORME_SEMANAS = 8;                // semanas que se muestran en la tendencia
+var INFORME_MESES = 12;                 // meses que se muestran en la contabilidad
+var INFORME_DESDE = Date.UTC(2026, 10, 4);  // tienda reabierta el 4-nov-2026: lo anterior fueron pruebas
+var INFORME_IVA = 0.16;                 // los precios de la tienda ya incluyen el 16 % de IVA
+var CARACAS_MS = -4 * 3600 * 1000;      // Caracas = UTC−4 todo el año (sin horario de verano)
+var DIA_MS = 24 * 3600 * 1000;
+var DIAS_ES = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+var MESES_ES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+var MESES_CORTO = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+/* ── Fechas (todo en «hora de Caracas tratada como UTC», sin zonas) ──── */
+
+/** Fecha de la hoja → milisegundos en hora de Caracas, o null si no se entiende. */
+function informeFecha(v) {
+  if (v instanceof Date) return isNaN(v.getTime()) ? null : v.getTime() + CARACAS_MS;
+  var m = /^\s*(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m\.?)?)?/i.exec(String(v || ''));
+  if (!m) return null;
+  var d = +m[1], mes = +m[2], h = m[4] ? +m[4] : 0;
+  if (mes < 1 || mes > 12 || d < 1 || d > 31) return null;
+  if (m[7]) { var pm = m[7].toLowerCase() === 'p'; if (pm && h < 12) h += 12; if (!pm && h === 12) h = 0; }
+  return Date.UTC(+m[3], mes - 1, d, h, m[5] ? +m[5] : 0, m[6] ? +m[6] : 0);
+}
+
+/** Último viernes a las INFORME_HORA que ya pasó (el cierre de la semana). */
+function informeCierre(ahoraLocal) {
+  var d = new Date(ahoraLocal);
+  var c = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), INFORME_HORA, 0, 0);
+  c -= ((d.getUTCDay() - 5 + 7) % 7) * DIA_MS;
+  if (c > ahoraLocal) c -= 7 * DIA_MS;
+  return c;
+}
+
+function informeDiaCorto(ms) { var d = new Date(ms); return DIAS_ES[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MESES_CORTO[d.getUTCMonth()]; }
+function informeMesClave(ms) { var d = new Date(ms); return d.getUTCFullYear() * 100 + d.getUTCMonth(); }
+function informeMesNombre(clave) { var m = clave % 100; return MESES_ES[m].charAt(0).toUpperCase() + MESES_ES[m].slice(1) + ' ' + Math.floor(clave / 100); }
+
+/* ── Formato de números (1.234,56) ───────────────────────────────────── */
+
+function informeDinero(n, sinSigno) {
+  var s = (Math.round((n || 0) * 100) / 100).toFixed(2).split('.');
+  s[0] = s[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return (sinSigno ? '' : '$') + s[0] + ',' + s[1];
+}
+function informeEntero(n) { return String(Math.round(n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
+function informePct(n) { return (Math.round(n * 10) / 10).toFixed(1).replace('.', ',') + ' %'; }
+
+/** «▲ 12,3 %» / «▼ 4,0 %» / «= igual» / «nuevo» (sin dato anterior). Devuelve {texto, color}. */
+function informeCambio(ahora, antes) {
+  if (!antes) return { texto: ahora ? 'sin semana anterior para comparar' : '—', color: '#777777' };
+  var p = (ahora - antes) / antes * 100;
+  if (Math.abs(p) < 0.05) return { texto: '= igual', color: '#777777' };
+  return { texto: (p > 0 ? '▲ ' : '▼ ') + informePct(Math.abs(p)), color: p > 0 ? '#2e8b57' : '#c0392b' };
+}
+
+/* ── Lectura de pedidos ─────────────────────────────────────────────── */
+
+function informeCatalogo() {
+  return leerDelSitio('products.json', 'CATALOGO_INFORME', 600, function (j) {
+    var out = {}, n = 0;
+    ((j && j.productos) || []).forEach(function (p) {
+      if (p && p.sku && precioValido(p.precio) !== null) {
+        out[String(p.sku)] = { nombre: String(p.nombre || ''), presentacion: String(p.presentacion || ''),
+                               linea: String(p.linea || 'Otros'), precio: precioValido(p.precio) };
+        n++;
+      }
+    });
+    return n ? out : null;
+  }) || {};
+}
+
+/**
+ * Lee la hoja de pedidos y devuelve solo los pedidos reales, con su fecha
+ * ya convertida: [{ t, entrega, productos, unidades, total, bs }]
+ */
+function informeLeerPedidos(valores) {
+  if (!valores) valores = obtenerHoja().getDataRange().getValues();
+  if (valores.length < 2) return [];
+  var cab = valores[0].map(String);
+  function col(nombre) { return cab.indexOf(nombre); }
+  var iF = col('Fecha'), iE = col('Estado'), iN = col('Nombre y apellido'), iEn = col('Entrega'), iP = col('Productos'),
+      iU = col('Unidades'), iT = col('Total USD'), iB = col('Total Bs'), iD = col('Total con descuento'),
+      iDet = cab.findIndex(function (c) { return c.indexOf('Detalle de precios') === 0; });
+  var out = [];
+  for (var i = 1; i < valores.length; i++) {
+    var f = valores[i];
+    var t = informeFecha(f[iF]);
+    if (t === null || t < INFORME_DESDE) continue;
+    if (/prueba|borrar|\btest\b/i.test(String(f[iN] || ''))) continue;
+    if (/cancel|anulad/i.test(String(f[iE] || ''))) continue;
+    var total = Number(f[iD]) > 0 ? Number(f[iD]) : Number(f[iT]);
+    if (!isFinite(total) || total <= 0) continue;
+    out.push({ t: t, entrega: String(f[iEn] || ''), productos: String(f[iP] || ''),
+               unidades: Number(f[iU]) || 0, total: redondear2(total), bs: Number(f[iB]) || 0,
+               detalle: iDet >= 0 ? String(f[iDet] || '') : '' });
+  }
+  out.sort(function (a, b) { return a.t - b.t; });
+  return out;
+}
+
+/**
+ * Reparte el total del pedido entre sus productos. La hoja no guarda el
+ * precio de cada línea, así que se estima con el precio de lista de cada
+ * producto (descontando la oferta que quedó anotada en el texto) y se
+ * ajusta para que la suma dé EXACTAMENTE el total que pagó el cliente.
+ * (Esto solo pasa con los pedidos anteriores al informe.)
+ * Devuelve [{ clave, nombre, linea, cant, monto }]
+ */
+function informeLineas(pedido, cat) {
+  // Pedidos nuevos: la hoja guarda el precio exacto de cada línea (SKU:cantidad:precio;…).
+  if (pedido.detalle) {
+    var exactas = [];
+    pedido.detalle.split(';').forEach(function (d) {
+      var m = /^([^:]+):(\d+):([\d.]+)$/.exec(d);
+      if (!m) return;
+      var c = cat[m[1]];
+      exactas.push({ clave: m[1], cant: +m[2], monto: redondear2(+m[2] * +m[3]),
+                     nombre: c ? c.nombre + ' ' + c.presentacion : m[1], linea: c ? c.linea : 'Otros' });
+    });
+    if (exactas.length) return exactas;
+  }
+  var partes = pedido.productos.split(' | '), lineas = [], suma = 0;
+  partes.forEach(function (txtLinea) {
+    var m = /^\s*(\d+)\s*[×x]\s*(\S+)\s*(.*)$/.exec(txtLinea);
+    if (!m) return;
+    var cant = +m[1], sku = m[2], resto = m[3];
+    var oferta = /\(oferta -(\d+)%\)/.exec(resto);
+    var c = cat[sku];
+    var peso = cant * (c ? c.precio : 1) * (oferta ? 1 - (+oferta[1]) / 100 : 1);
+    suma += peso;
+    lineas.push({ clave: sku, cant: cant, peso: peso,
+                  nombre: c ? c.nombre + ' ' + c.presentacion : resto.replace(/\s*\(oferta[^)]*\)/, '').trim(),
+                  linea: c ? c.linea : 'Otros', monto: 0 });
+  });
+  if (!lineas.length || suma <= 0) return [];
+  var acum = 0;
+  lineas.forEach(function (l, i) {
+    l.monto = (i === lineas.length - 1) ? redondear2(pedido.total - acum) : redondear2(pedido.total * l.peso / suma);
+    acum += l.monto;
+  });
+  return lineas;
+}
+
+/** Suma los pedidos entre desde (incluido) y hasta (excluido). */
+function informeResumen(pedidos, desde, hasta, cat) {
+  var r = { pedidos: 0, unidades: 0, total: 0, bs: 0, productos: {}, lista: [] };
+  pedidos.forEach(function (p) {
+    if (p.t < desde || p.t >= hasta) return;
+    r.pedidos++; r.unidades += p.unidades; r.total += p.total; r.bs += p.bs;
+    r.lista.push(p);
+    informeLineas(p, cat).forEach(function (l) {
+      var x = r.productos[l.clave] || (r.productos[l.clave] = { nombre: l.nombre, linea: l.linea, u: 0, m: 0 });
+      x.u += l.cant; x.m += l.monto;
+    });
+  });
+  r.total = redondear2(r.total); r.bs = redondear2(r.bs);
+  r.ticket = r.pedidos ? redondear2(r.total / r.pedidos) : 0;
+  r.ranking = Object.keys(r.productos).map(function (k) { return r.productos[k]; })
+    .sort(function (a, b) { return b.m - a.m || b.u - a.u; });
+  return r;
+}
+
+/** Todo el informe en números, listo para dibujar. */
+function informeCalcular(pedidos, cat, ahoraLocal) {
+  var cierre = informeCierre(ahoraLocal);
+  var semanas = [];
+  for (var k = 0; k < INFORME_SEMANAS; k++) {
+    var fin = cierre - k * 7 * DIA_MS, ini = fin - 7 * DIA_MS;
+    if (k > 1 && fin <= INFORME_DESDE) break;   // no se muestran semanas anteriores a la reapertura de la tienda
+    var r = informeResumen(pedidos, ini, fin, cat);
+    r.ini = ini; r.fin = fin; semanas.push(r);
+  }
+  // Meses: todos los que tienen pedidos hasta el cierre (los más recientes primero).
+  var claves = {};
+  pedidos.forEach(function (p) { if (p.t < cierre) claves[informeMesClave(p.t)] = true; });
+  var orden = Object.keys(claves).map(Number).sort(function (a, b) { return b - a; }).slice(0, INFORME_MESES);
+  var meses = orden.map(function (clave) {
+    var y = Math.floor(clave / 100), m = clave % 100;
+    var ini = Date.UTC(y, m, 1), fin = Math.min(Date.UTC(y, m + 1, 1), cierre);
+    var r = informeResumen(pedidos, ini, fin, cat);
+    r.clave = clave; r.enCurso = Date.UTC(y, m + 1, 1) > cierre;
+    r.base = redondear2(r.total / (1 + INFORME_IVA)); r.iva = redondear2(r.total - r.base);
+    r.estrella = r.ranking.slice().sort(function (a, b) { return b.u - a.u || b.m - a.m; })[0] || null;
+    return r;
+  });
+  return { cierre: cierre, semanas: semanas, semana: semanas[0], anterior: semanas[1], meses: meses };
+}
+
+/* ── Dibujo del correo ──────────────────────────────────────────────── */
+
+function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+function informeHtml(info, urlHoja) {
+  var S = info.semana, A = info.anterior;
+  var th = 'padding:8px 10px;background:#1a1a1a;color:#ffffff;font-size:12px;text-align:right;font-weight:bold;';
+  var td = 'padding:8px 10px;border-bottom:1px solid #eee;font-size:13px;text-align:right;color:#1a1a1a;';
+  var izq = 'text-align:left;';
+  function h2(t) { return '<h2 style="font-family:Georgia,serif;font-size:19px;margin:30px 0 4px;color:#1a1a1a;">' + t + '</h2>'; }
+  function nota(t) { return '<p style="margin:0 0 10px;font-size:12px;color:#777777;">' + t + '</p>'; }
+  function tabla(cabeceras, filas, izqCols) {
+    izqCols = izqCols || [0];   // columnas de texto: alineadas a la izquierda; las de números, a la derecha
+    var h = '<table role="presentation" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;"><tr>' +
+      cabeceras.map(function (c, i) { return '<th style="' + th + (izqCols.indexOf(i) >= 0 ? izq : '') + '">' + c + '</th>'; }).join('') + '</tr>';
+    filas.forEach(function (f) {
+      h += '<tr>' + f.celdas.map(function (c, i) {
+        return '<td style="' + td + (izqCols.indexOf(i) >= 0 ? izq : '') + (f.negrita ? 'font-weight:bold;background:#f3efe9;' : '') + '">' + c + '</td>';
+      }).join('') + '</tr>';
+    });
+    return h + '</table>';
+  }
+  function tarjeta(titulo, valor, cambio) {
+    return '<td style="width:25%;padding:0 4px;vertical-align:top;"><div style="background:#faf8f5;border:1px solid #eee;border-radius:10px;padding:12px;">' +
+      '<div style="font-size:11px;color:#777777;">' + titulo + '</div>' +
+      '<div style="font-family:Georgia,serif;font-size:21px;font-weight:bold;color:#1a1a1a;margin:4px 0;">' + valor + '</div>' +
+      '<div style="font-size:11px;color:' + cambio.color + ';">' + cambio.texto + '</div></div></td>';
+  }
+
+  var h = '<div style="background:#f3efe9;padding:20px 0;font-family:Arial,Helvetica,sans-serif;">' +
+    '<div style="max-width:680px;margin:0 auto;background:#ffffff;border-radius:12px;padding:28px;">';
+  h += '<div style="font-size:12px;letter-spacing:2px;color:#fb637e;font-weight:bold;">SVR VENEZUELA · TIENDA ONLINE</div>' +
+       '<h1 style="font-family:Georgia,serif;font-size:27px;margin:6px 0 4px;color:#1a1a1a;">Informe semanal de ventas</h1>' +
+       '<p style="margin:0;font-size:13px;color:#555555;">Semana del <b>' + informeDiaCorto(S.ini) + '</b> (6:00 pm) al <b>' + informeDiaCorto(S.fin) + '</b> (6:00 pm)</p>';
+
+  // 1. Números de la semana
+  h += h2('La semana en 4 números') + nota('Debajo de cada número: cómo va frente a la semana anterior.');
+  h += '<table role="presentation" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:separate;"><tr>' +
+    tarjeta('Vendido', informeDinero(S.total), informeCambio(S.total, A.total)) +
+    tarjeta('Pedidos', String(S.pedidos), informeCambio(S.pedidos, A.pedidos)) +
+    tarjeta('Unidades', String(S.unidades), informeCambio(S.unidades, A.unidades)) +
+    tarjeta('Ticket promedio', informeDinero(S.ticket), informeCambio(S.ticket, A.ticket)) + '</tr></table>';
+
+  // 2. Lo que se vendió
+  h += h2('Todo lo que se vendió esta semana');
+  if (!S.pedidos) {
+    h += '<p style="font-size:14px;color:#555555;">Esta semana no entraron pedidos por la página web.</p>';
+  } else {
+    h += nota('Del que más dinero dejó al que menos. El monto es lo realmente cobrado (con ofertas), IVA incluido.');
+    var filas = S.ranking.map(function (x) {
+      return { celdas: [esc(x.nombre), esc(x.linea), String(x.u), informeDinero(x.m), informePct(x.m / S.total * 100)] };
+    });
+    filas.push({ negrita: true, celdas: ['Total', '', String(S.unidades), informeDinero(S.total), '100,0 %'] });
+    h += tabla(['Producto', 'Línea', 'Uds.', 'Monto', '% del total'], filas, [0, 1]);
+
+    // 3. Pedidos
+    h += h2('Los pedidos de la semana');
+    h += nota('Sin nombres ni datos de clientes.');
+    h += tabla(['Día', 'Entrega', 'Productos', 'Total'], S.lista.map(function (p) {
+      var cat = informeLineas(p, info.cat || {});
+      var texto = cat.length ? cat.map(function (l) { return l.cant + ' × ' + l.nombre.replace(/\s+\d+\s*ML$/i, ''); }).join(', ') : p.unidades + ' uds.';
+      return { celdas: [informeDiaCorto(p.t), esc(/gratis/i.test(p.entrega) ? 'Delivery Caracas' : 'Envío nacional'), esc(texto), informeDinero(p.total)] };
+    }), [0, 1, 2]);
+  }
+
+  // 4. Tendencia de semanas
+  var max = 0;
+  info.semanas.forEach(function (w) { if (w.total > max) max = w.total; });
+  h += h2('Tendencia: las últimas ' + info.semanas.length + ' semanas');
+  var ult4 = info.semanas.slice(1, 5), prom = ult4.length ? ult4.reduce(function (a, w) { return a + w.total; }, 0) / ult4.length : 0;
+  var lectura = !prom ? '' : (S.total > prom * 1.05 ? 'Esta semana vendió <b>más</b> que el promedio de las 4 anteriores (' + informeDinero(prom) + ').'
+    : (S.total < prom * 0.95 ? 'Esta semana vendió <b>menos</b> que el promedio de las 4 anteriores (' + informeDinero(prom) + ').'
+    : 'Esta semana va <b>en línea</b> con el promedio de las 4 anteriores (' + informeDinero(prom) + ').'));
+  h += '<p style="margin:0 0 10px;font-size:13px;color:#1a1a1a;">' + lectura + '</p>';
+  h += '<table role="presentation" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;">';
+  info.semanas.forEach(function (w, i) {
+    var ancho = max ? Math.max(w.total ? 2 : 0, Math.round(w.total / max * 100)) : 0;
+    h += '<tr><td style="padding:5px 8px 5px 0;font-size:12px;color:#555555;width:118px;white-space:nowrap;' + (i === 0 ? 'font-weight:bold;color:#1a1a1a;' : '') + '">' + informeDiaCorto(w.fin).replace(/^\S+ /, '') + (i === 0 ? ' (esta)' : '') + '</td>' +
+      '<td style="padding:5px 0;"><div style="background:' + (i === 0 ? '#fb637e' : '#d9d3cb') + ';height:16px;width:' + ancho + '%;border-radius:3px;"></div></td>' +
+      '<td style="padding:5px 0 5px 8px;font-size:12px;color:#1a1a1a;white-space:nowrap;text-align:right;width:140px;">' + informeDinero(w.total) + ' · ' + w.pedidos + (w.pedidos === 1 ? ' pedido' : ' pedidos') + '</td></tr>';
+  });
+  h += '</table>' + nota('Cada fila es la semana que termina ese viernes.');
+
+  // 5. Contabilidad mes a mes
+  h += h2('Contabilidad mes a mes');
+  h += nota('Meses completos del calendario. El mes en curso suma hasta el cierre de este viernes.');
+  h += tabla(['Mes', 'Pedidos', 'Unidades', 'Vendido', 'Ticket prom.', 'Frente al mes anterior'], info.meses.map(function (m, i) {
+    var ant = info.meses[i + 1];
+    var c = ant && !m.enCurso ? informeCambio(m.total, ant.total) : { texto: m.enCurso ? 'mes en curso' : '—', color: '#777777' };
+    return { celdas: [esc(informeMesNombre(m.clave)), String(m.pedidos), String(m.unidades), '<b>' + informeDinero(m.total) + '</b>',
+                      informeDinero(m.ticket), '<span style="color:' + c.color + ';">' + c.texto + '</span>'] };
+  }));
+  h += '<p style="margin:16px 0 6px;font-size:13px;font-weight:bold;color:#1a1a1a;">Para contabilidad</p>' +
+       nota('Los precios de la tienda ya incluyen el IVA del 16 %: aquí se separa del total. Bolívares = suma de lo cobrado a la tasa BCV de cada pedido.');
+  var tot = { total: 0, base: 0, iva: 0, bs: 0 };
+  var filasC = info.meses.map(function (m) {
+    tot.total += m.total; tot.base += m.base; tot.iva += m.iva; tot.bs += m.bs;
+    return { celdas: [esc(informeMesNombre(m.clave)), informeDinero(m.total), informeDinero(m.base), informeDinero(m.iva), 'Bs ' + informeDinero(m.bs, true)] };
+  });
+  filasC.push({ negrita: true, celdas: ['Total', informeDinero(tot.total), informeDinero(tot.base), informeDinero(tot.iva), 'Bs ' + informeDinero(tot.bs, true)] });
+  h += tabla(['Mes', 'Total cobrado (con IVA)', 'Base sin IVA', 'IVA 16 %', 'Cobrado en Bs'], filasC);
+
+  // Producto estrella por mes
+  h += '<p style="margin:16px 0 6px;font-size:13px;font-weight:bold;color:#1a1a1a;">Lo más vendido de cada mes</p>';
+  h += tabla(['Mes', 'Producto', 'Uds.', 'Monto'], info.meses.filter(function (m) { return m.estrella; }).map(function (m) {
+    return { celdas: [esc(informeMesNombre(m.clave)), esc(m.estrella.nombre), String(m.estrella.u), informeDinero(m.estrella.m)] };
+  }), [0, 1]);
+
+  h += '<p style="margin:26px 0 0;font-size:11px;color:#999999;line-height:1.5;">Solo ventas de la página web (las de WhatsApp no pasan por la hoja de pedidos). ' +
+       'No incluye pedidos de prueba ni cancelados. El monto por producto se calcula con los precios de lista y las ofertas anotadas en cada pedido, ajustado para que cuadre con el total cobrado. ' +
+       'Hoja de pedidos: <a href="' + esc(urlHoja || '') + '" style="color:#fb637e;">abrir</a>.</p>';
+  h += '</div></div>';
+  return h;
+}
+
+function informeTexto(info) {
+  var S = info.semana, A = info.anterior;
+  var t = 'SVR Venezuela · Informe semanal de ventas\n' +
+    'Semana del ' + informeDiaCorto(S.ini) + ' (6 pm) al ' + informeDiaCorto(S.fin) + ' (6 pm)\n\n' +
+    'Vendido: ' + informeDinero(S.total) + ' (semana anterior ' + informeDinero(A.total) + ')\n' +
+    'Pedidos: ' + S.pedidos + ' · Unidades: ' + S.unidades + ' · Ticket promedio: ' + informeDinero(S.ticket) + '\n\n';
+  if (S.ranking.length) {
+    t += 'Lo que se vendió:\n' + S.ranking.map(function (x) { return '  · ' + x.nombre + ': ' + x.u + ' uds. · ' + informeDinero(x.m); }).join('\n') + '\n\n';
+  }
+  t += 'Mes a mes:\n' + info.meses.map(function (m) {
+    return '  · ' + informeMesNombre(m.clave) + (m.enCurso ? ' (en curso)' : '') + ': ' + informeDinero(m.total) + ' en ' + m.pedidos + ' pedidos';
+  }).join('\n') + '\n\nAbre este correo en un lector con HTML para ver las tablas completas.';
+  return t;
+}
+
+/* ── Envío y programación ───────────────────────────────────────────── */
+
+/** Arma el informe con los datos de hoy. */
+function informeConstruir(ahoraLocal) {
+  var cat = informeCatalogo();
+  var pedidos = informeLeerPedidos();
+  var info = informeCalcular(pedidos, cat, ahoraLocal);
+  info.cat = cat;
+  return info;
+}
+
+function informeEnviar(destino, esPrueba) {
+  var info = informeConstruir(Date.now() + CARACAS_MS);
+  var S = info.semana;
+  var asunto = (esPrueba ? '[VISTA PREVIA] ' : '') + 'SVR Venezuela · Informe semanal de ventas · ' +
+    informeDiaCorto(S.ini).replace(/^\S+ /, '') + ' – ' + informeDiaCorto(S.fin).replace(/^\S+ /, '') + ' ' + new Date(S.fin).getUTCFullYear() +
+    ' · ' + informeDinero(S.total);
+  var urlHoja = '';
+  try { urlHoja = obtenerHoja().getParent().getUrl(); } catch (e) { /* sin enlace */ }
+  MailApp.sendEmail({
+    to: destino, subject: asunto, name: 'SVR Venezuela · Tienda online',
+    body: informeTexto(info), htmlBody: informeHtml(info, urlHoja)
+  });
+  return info;
+}
+
+/** Lo ejecuta el activador cada viernes. */
+function enviarInformeSemanal() {
+  var props = PropertiesService.getScriptProperties();
+  var cierre = informeCierre(Date.now() + CARACAS_MS);
+  if (props.getProperty('INFORME_ULTIMO') === String(cierre)) return;   // ya se mandó esta semana
+  try {
+    informeEnviar(INFORME_CORREOS, false);
+    props.setProperty('INFORME_ULTIMO', String(cierre));
+  } catch (err) {
+    // Si falla, avisa al dueño del script en vez de quedarse callado.
+    try {
+      MailApp.sendEmail(Session.getEffectiveUser().getEmail(), 'FALLÓ el informe semanal de SVR Venezuela',
+        'No se pudo mandar el informe de esta semana.\n\nError: ' + String(err) + '\n\nSe puede reenviar a mano ejecutando «enviarInformeSemanal» en el editor del script.');
+    } catch (e2) { /* nada más que hacer */ }
+  }
+}
+
+/** Para probar: manda el informe SOLO al dueño del script, sin tocar el control de «ya enviado». */
+function vistaPreviaInforme() {
+  var yo = Session.getEffectiveUser().getEmail();
+  informeEnviar(yo, true);
+  Logger.log('Vista previa enviada a ' + yo);
+}
+
+/** Córrelo UNA vez: programa el envío de cada viernes a las 6 pm (hora de Caracas). */
+function instalarInformeSemanal() {
+  desinstalarInformeSemanal();
+  ScriptApp.newTrigger('enviarInformeSemanal').timeBased()
+    .onWeekDay(ScriptApp.WeekDay.FRIDAY).atHour(INFORME_HORA).inTimezone('America/Caracas').create();
+  Logger.log('✅ Informe programado: cada viernes entre las 6:00 y las 7:00 pm (Caracas) a ' + INFORME_CORREOS);
+}
+
+function desinstalarInformeSemanal() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'enviarInformeSemanal') ScriptApp.deleteTrigger(t);
+  });
 }
