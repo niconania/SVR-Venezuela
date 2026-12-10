@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <script>
-  /* TIENDA CERRADA POR FIESTAS: desde el sábado 13-dic-2026 a las 00:00 (hora de
+  /* TIENDA CERRADA POR FIESTAS: desde el viernes 11-dic-2026 a las 3:00 pm (hora de
      Caracas) la tienda muestra el aviso de cierre en vez del catálogo y no deja
      comprar. Para reabrir, borrar este bloque, el CSS «tienda-cerrada», la sección
      #avisoCerrado y las líneas con CERRADA del script. Con ?cerrada=1 en la
      dirección se puede ver el aviso antes de la fecha. */
   (function () {
-    var desde = Date.parse('2026-12-13T00:00:00-04:00');
+    var desde = Date.parse('2026-12-11T15:00:00-04:00');
+    window.TIENDA_CIERRA = desde;
     if (Date.now() >= desde || /[?&]cerrada=1(&|$)/.test(location.search))
       document.documentElement.classList.add('tienda-cerrada');
   })();
@@ -1622,6 +1623,19 @@
   /* Tienda cerrada por fiestas (ver el bloque del <head>): sin catálogo ni compras. */
   const CERRADA = document.documentElement.classList.contains('tienda-cerrada');
   if (CERRADA) document.title = 'Tienda cerrada por fiestas — SVR Venezuela';
+  /* Si la página quedó abierta desde antes de la hora de cierre, a esa hora se
+     cambia sola al aviso y ya no deja comprar. */
+  function tiendaCerrada() {
+    const html = document.documentElement;
+    if (!html.classList.contains('tienda-cerrada') && Date.now() >= window.TIENDA_CIERRA) {
+      html.classList.add('tienda-cerrada');
+      document.body.style.overflow = '';
+      document.title = 'Tienda cerrada por fiestas — SVR Venezuela';
+      window.scrollTo(0, 0);
+    }
+    return html.classList.contains('tienda-cerrada');
+  }
+  if (!CERRADA) setInterval(tiendaCerrada, 20000);
 
   /* URL del Apps Script que escribe cada pedido en la hoja de
      administración. Si falla o está vacía, el pedido igual sale por
@@ -1969,7 +1983,7 @@
   }
 
   function agregar(slug, btn) {
-    if (CERRADA) return;
+    if (tiendaCerrada()) return;
     const p = CATALOGO.find(x => x.slug === slug);
     if (!p || p.disponible === false) return;
     const tope = topeDe(slug);
@@ -2075,7 +2089,7 @@
 
   function irAPaso1Limpio() { limpiarAvisoWhatsapp(); irAPaso(1); }
 
-  function abrirCarrito()  { if (CERRADA) return; document.getElementById('carrito').classList.add('abierto'); document.getElementById('velo').classList.add('abierto'); document.body.style.overflow = 'hidden'; }
+  function abrirCarrito()  { if (tiendaCerrada()) return; document.getElementById('carrito').classList.add('abierto'); document.getElementById('velo').classList.add('abierto'); document.body.style.overflow = 'hidden'; }
   function cerrarCarrito() { document.getElementById('carrito').classList.remove('abierto'); document.getElementById('velo').classList.remove('abierto'); document.body.style.overflow = ''; }
 
   /* ── Ubicación en el mapa ────────────────────────────────────────
@@ -2498,7 +2512,7 @@
   const ESPERA_HOJA_MS = 6000;
 
   function enviarPedido() {
-    if (CERRADA) return;
+    if (tiendaCerrada()) return;
     ocultarConfirmacion();
     if (!lineasCarrito().length || !validar()) return;
     const d = datosPedido();

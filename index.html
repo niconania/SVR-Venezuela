@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <script>
-  /* TIENDA CERRADA POR FIESTAS: desde el sábado 13-dic-2026 a las 00:00 (hora de
+  /* TIENDA CERRADA POR FIESTAS: desde el viernes 11-dic-2026 a las 3:00 pm (hora de
      Caracas) se oculta el banner de la tienda en el hero (la tienda muestra su
      aviso de cierre). Para reabrir, borrar este bloque, el CSS «tienda-cerrada» y
      el bloque CERRADA del slider. Con ?cerrada=1 se puede ver antes de la fecha.
      También elige qué imagen del hero precargar. */
   (function () {
-    var cerrada = Date.now() >= Date.parse('2026-12-13T00:00:00-04:00') || /[?&]cerrada=1(&|$)/.test(location.search);
+    var cerrada = Date.now() >= Date.parse('2026-12-11T15:00:00-04:00') || /[?&]cerrada=1(&|$)/.test(location.search);
     if (cerrada) document.documentElement.classList.add('tienda-cerrada');
     var base = cerrada ? 'assets/hero-blua' : 'assets/hero-tienda';
     [['.webp', '(min-width: 641px)'], ['-movil.webp', '(max-width: 640px)']].forEach(function (x) {
