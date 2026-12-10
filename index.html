@@ -2,6 +2,24 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8">
+  <script>
+  /* TIENDA CERRADA POR FIESTAS: desde el sábado 13-dic-2026 a las 00:00 (hora de
+     Caracas) se oculta el banner de la tienda en el hero (la tienda muestra su
+     aviso de cierre). Para reabrir, borrar este bloque, el CSS «tienda-cerrada» y
+     el bloque CERRADA del slider. Con ?cerrada=1 se puede ver antes de la fecha.
+     También elige qué imagen del hero precargar. */
+  (function () {
+    var cerrada = Date.now() >= Date.parse('2026-12-13T00:00:00-04:00') || /[?&]cerrada=1(&|$)/.test(location.search);
+    if (cerrada) document.documentElement.classList.add('tienda-cerrada');
+    var base = cerrada ? 'assets/hero-blua' : 'assets/hero-tienda';
+    [['.webp', '(min-width: 641px)'], ['-movil.webp', '(max-width: 640px)']].forEach(function (x) {
+      var l = document.createElement('link');
+      l.rel = 'preload'; l.as = 'image'; l.type = 'image/webp'; l.href = base + x[0]; l.media = x[1];
+      l.setAttribute('fetchpriority', 'high');
+      document.head.appendChild(l);
+    });
+  })();
+  </script>
   <!-- Meta Pixel Code -->
   <script>
   !function(f,b,e,v,n,t,s)
@@ -31,8 +49,6 @@
   <meta name="description" content="SVR Laboratoire Dermatologique — Ciencia francesa para pieles sensibles. Más de 60 años de innovación. Disponible en Venezuela.">
   <title>SVR Venezuela — Laboratoire Dermatologique</title>
   <link rel="canonical" href="https://svr-venezuela.com/">
-  <link rel="preload" as="image" type="image/webp" href="assets/hero-tienda.webp" media="(min-width: 641px)" fetchpriority="high">
-  <link rel="preload" as="image" type="image/webp" href="assets/hero-tienda-movil.webp" media="(max-width: 640px)" fetchpriority="high">
   <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="512x512" href="assets/favicon-512.png">
   <link rel="apple-touch-icon" href="assets/favicon-180.png">
@@ -273,6 +289,13 @@
       align-items: center;
     }
     .hero-slide.active { opacity: 1; z-index: 1; }
+    /* Tienda cerrada por fiestas: sin el banner de la tienda; mientras el slider
+       arranca, la de Blua queda visible para que no haya un cuadro vacío. */
+    html.tienda-cerrada .hero-slide--tienda,
+    html.tienda-cerrada .hero-dot--tienda { display: none; }
+    html.tienda-cerrada:not(.hero-listo) .hero-slide--blua { opacity: 1; z-index: 1; }
+    html.tienda-cerrada .nav-tienda-tag { display: none; }
+    html.tienda-cerrada .nav-tienda::after { animation: none; display: none; }
     .hero-slide-bg {
       position: absolute;
       inset: 0;
@@ -1747,7 +1770,7 @@
       </div>
     </div>
     <div class="hero-nav">
-      <button class="hero-dot active" data-slide="0" aria-label="Diapositiva 1: tienda online"></button>
+      <button class="hero-dot hero-dot--tienda active" data-slide="0" aria-label="Diapositiva 1: tienda online"></button>
       <button class="hero-dot" data-slide="1" aria-label="Diapositiva 2: alianza SVR × Blua Clinic"></button>
       <button class="hero-dot" data-slide="2" aria-label="Diapositiva 3"></button>
       <button class="hero-dot" data-slide="3" aria-label="Diapositiva 4"></button>
@@ -3572,6 +3595,18 @@
 
     /* ── HERO SLIDER ── */
     (function() {
+      /* Tienda cerrada por fiestas: se saca su diapositiva y se renumera el resto */
+      if (document.documentElement.classList.contains('tienda-cerrada')) {
+        const st = document.querySelector('.hero-slide--tienda');
+        const dt = document.querySelector('.hero-dot--tienda');
+        if (st) st.remove();
+        if (dt) dt.remove();
+        document.querySelectorAll('.hero-slide').forEach((s, i) => { s.dataset.index = i; s.classList.toggle('active', i === 0); });
+        document.querySelectorAll('.hero-dot').forEach((d, i) => { d.dataset.slide = i; d.classList.toggle('active', i === 0); d.setAttribute('aria-label', d.getAttribute('aria-label').replace(/^Diapositiva \d+/, 'Diapositiva ' + (i + 1))); });
+        const tot = document.querySelector('.hero-counter');
+        if (tot) tot.innerHTML = '<span class="current">01</span> / ' + String(document.querySelectorAll('.hero-slide').length).padStart(2, '0');
+        document.documentElement.classList.add('hero-listo');
+      }
       const slides = document.querySelectorAll('.hero-slide');
       const dots = document.querySelectorAll('.hero-dot');
       const counter = document.querySelector('.hero-counter .current');
