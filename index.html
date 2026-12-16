@@ -1475,6 +1475,11 @@
     .mf-halo.mf-tenue { opacity: 0.05; }
     .mf-punto.mf-resalta, .mf-punto.mf-activa { fill: #fff; stroke: var(--mf-punto); stroke-width: 3px; }
     .mf-pulso { fill: none; stroke: var(--mf-punto); stroke-width: 2px; vector-effect: non-scaling-stroke; pointer-events: none; transform-box: fill-box; transform-origin: center; animation: mf-pulso 1.8s ease-out infinite; }
+    .mf-grupo { cursor: pointer; transition: opacity 0.25s; }
+    .mf-grupo circle { fill: var(--mf-punto); stroke: #fff; stroke-width: 2px; transition: fill 0.2s; }
+    .mf-grupo:hover circle { fill: var(--coral-tinta); }
+    .mf-grupo text { fill: #fff; font-family: inherit; font-size: 11px; font-weight: 700; text-anchor: middle; pointer-events: none; }
+    .mf-grupo.mf-tenue { opacity: 0.3; }
     .mf-yo { fill: var(--ftd); stroke: #fff; stroke-width: 2px; vector-effect: non-scaling-stroke; }
     .mf-yo-halo { fill: var(--ftd); opacity: 0.22; pointer-events: none; }
     @keyframes mf-pulso { from { transform: scale(0.6); opacity: 0.9; } to { transform: scale(2.4); opacity: 0; } }
@@ -1515,6 +1520,7 @@
     }
     .mf-leyenda li { display: inline-flex; align-items: center; gap: 7px; }
     .mf-ley-punto { width: 9px; height: 9px; border-radius: 50%; background: var(--mf-punto); box-shadow: 0 0 0 4px rgba(224,77,103,0.18); }
+    .mf-ley-grupo { min-width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; background: var(--mf-punto); color: #fff; font-size: 0.58rem; font-weight: 700; }
     .mf-ley-area { width: 14px; height: 10px; border-radius: 2px; background: var(--mf-land-svr); }
     .mf-ley-rayas { width: 14px; height: 10px; border-radius: 2px; background: repeating-linear-gradient(45deg, #c6d0dc 0 2px, #eef2f7 2px 5px); }
 
@@ -1833,6 +1839,7 @@
                 </pattern>
               </defs>
               <g id="mfEstados"></g>
+              <g id="mfGrupos" aria-hidden="true"></g>
               <g id="mfPuntos"></g>
               <g id="mfYo"></g>
             </svg>
@@ -1844,6 +1851,7 @@
           </div>
           <ul class="mf-leyenda" aria-hidden="true">
             <li><span class="mf-ley-punto"></span>Tienda Farmatodo con SVR</li>
+            <li><span class="mf-ley-grupo">5</span>Varias tiendas</li>
             <li><span class="mf-ley-area"></span>Estado con tiendas</li>
             <li><span class="mf-ley-rayas"></span>Guayana Esequiba</li>
           </ul>
@@ -1877,7 +1885,7 @@
     const $ = id => document.getElementById(id);
     const raiz = $('farmatodo');
     if (!raiz) return;
-    const svg = $('mfSvg'), gEstados = $('mfEstados'), gPuntos = $('mfPuntos'), gYo = $('mfYo');
+    const svg = $('mfSvg'), gEstados = $('mfEstados'), gPuntos = $('mfPuntos'), gGrupos = $('mfGrupos'), gYo = $('mfYo');
     const tip = $('mfTip'), vista = $('mfVista'), q = $('mfQ'), btnCerca = $('mfCerca');
     const btnVolver = $('mfVolver'), lugar = $('mfLugar'), lugarN = $('mfLugarN'), anuncio = $('mfAnuncio');
     const btnMas = $('mfMas'), btnMenos = $('mfMenos'), ayuda = $('mfAyuda');
@@ -1891,6 +1899,7 @@
 
     let D, VB0, vb, aspecto, ancho = 1, anim = 0, inercia = 0, activa = null, pulso = null, yo = null;
     let vistaActual = { tipo: 'pais' }, vistaBase = vistaActual;
+    let grupos = [], firmaGrupos = '';
     const estados = {}, tiendasDe = {};
 
     const plano = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -1952,6 +1961,7 @@
         t.punto.style.setProperty('--mf-retraso', retraso);
         t.toque.addEventListener('click', () => elegirTienda(t, true));
         conTip(t.toque, () => [t.nombre, (t.nombre === t.ciudad ? '' : t.ciudad + ' · ') + estados[t.estado].nombre]);
+        t.g = g;
         g.append(t.halo, t.punto, t.toque);
         gPuntos.appendChild(g);
       });
@@ -2180,8 +2190,57 @@
         t.halo.setAttribute('r', r * 2.3 * k);
         t.toque.setAttribute('r', 12 * u);
       });
+      agrupar();
       if (pulso) pulso.setAttribute('r', r * 1.5);
       if (yo) { yo.punto.setAttribute('r', 5.5 * u); yo.halo.setAttribute('r', 17 * u); }
+    }
+
+    /* Las tiendas que se montarían en pantalla se juntan en un círculo con su número;
+       al acercar se separan. La elegida y las atenuadas no se mezclan con las demás. */
+    const radioGrupo = n => n === 1 ? 6 : 8.5 + Math.sqrt(n) * 1.25;   // px
+    function agrupar() {
+      const u = vb[2] / ancho, tope = vb[2] <= ANCHO_MIN * 1.15;   // en el zoom máximo, cada tienda con su punto
+      const n = D.tiendas.map(t => ({ x: t.x, y: t.y, ts: [t], fuera: !!t.fuera, sola: tope || t === activa }));
+      for (;;) {
+        let mejor = 1, a = -1, b = -1;
+        for (let i = 0; i < n.length; i++) {
+          if (n[i].sola) continue;
+          for (let j = i + 1; j < n.length; j++) {
+            if (n[j].sola || n[i].fuera !== n[j].fuera) continue;
+            const d = Math.hypot(n[i].x - n[j].x, n[i].y - n[j].y) / u / (radioGrupo(n[i].ts.length) + radioGrupo(n[j].ts.length));
+            if (d < mejor) { mejor = d; a = i; b = j; }
+          }
+        }
+        if (a < 0) break;
+        const A = n[a], B = n[b], na = A.ts.length, nb = B.ts.length;
+        n[a] = { x: (A.x * na + B.x * nb) / (na + nb), y: (A.y * na + B.y * nb) / (na + nb), ts: A.ts.concat(B.ts), fuera: A.fuera, sola: false };
+        n.splice(b, 1);
+      }
+      const juntas = n.filter(g => g.ts.length > 1).sort((a, b) => b.fuera - a.fuera);   // las atenuadas, debajo
+      const firma = juntas.map(g => (g.fuera ? '-' : '') + g.ts.map(t => t.id).join()).join('|');
+      if (firma !== firmaGrupos) {
+        firmaGrupos = firma;
+        grupos = juntas;
+        const dentro = new Set(juntas.flatMap(g => g.ts));
+        D.tiendas.forEach(t => { t.g.style.display = dentro.has(t) ? 'none' : ''; });
+        gGrupos.replaceChildren(...juntas.map(g => {
+          g.el = sv('g', { class: 'mf-grupo' + (g.fuera ? ' mf-tenue' : '') });
+          const num = sv('text', { y: 3.9 });
+          num.textContent = g.fuera ? '' : g.ts.length;
+          g.el.append(sv('circle', { r: radioGrupo(g.ts.length) }), num);
+          g.el.addEventListener('click', () => abrirGrupo(g));
+          const ciudades = [...contar(g.ts, 'ciudad')].sort((x, y) => y[1] - x[1]).map(c => c[0]);
+          conTip(g.el, () => [plural(g.ts.length, 'tienda', 'tiendas') + ' con SVR',
+            ciudades.slice(0, 2).join(', ') + (ciudades.length > 2 ? ` y ${ciudades.length - 2} más` : '')]);
+          return g.el;
+        }));
+      }
+      grupos.forEach(g => g.el.setAttribute('transform', `translate(${g.x} ${g.y}) scale(${u})`));
+    }
+    function abrirGrupo(g) {
+      tip.hidden = true;
+      const destino = encuadrePuntos(g.ts, 0.35, ANCHO_MIN);
+      if (destino[2] <= vb[2] / 1.6) ir(destino); else zoomPunto(1.8, g.x, g.y, true);
     }
 
     function marcarEstado(id) {
@@ -2194,7 +2253,9 @@
         const fuera = visible ? !visible(t) : false;
         t.punto.classList.toggle('mf-tenue', fuera);
         t.halo.classList.toggle('mf-tenue', fuera);
+        t.fuera = fuera;
       });
+      agrupar();
     }
     function soltarActiva() {
       if (activa) {
@@ -2304,7 +2365,7 @@
         }
         pintar();
       }
-      ir(encuadre(t.x - 25, t.y - 19, t.x + 25, t.y + 19, 0, 90));
+      ir(encuadre(t.x, t.y, t.x, t.y, 0, ANCHO_MIN * 1.1));   // tan cerca que ningún grupo la tapa
       if (desdeMapa && t.tarjeta) t.tarjeta.scrollIntoView({ behavior: suave(), block: 'nearest' });
       if (verMapa) {
         const r = svg.getBoundingClientRect();
