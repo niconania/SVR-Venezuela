@@ -637,7 +637,7 @@ function guardarPrecios(cambios, meta) {
    participante). Para cerrar la promoción: SORTEO_ABIERTO = false y
    publica una versión nueva; la página deja de aceptar participaciones. */
 var SORTEO_CORREOS = 'jmedicalas@jmedicalcorp.com';
-var SORTEO_ABIERTO = true;
+var SORTEO_ABIERTO = false;   // promoción cerrada el 16-dic-2026
 var SORTEO_HOJA = 'Sorteo Blua';
 var SORTEO_CARPETA = 'SVR — Sorteo Blua (facturas)';
 var SORTEO_ENCABEZADOS = ['Fecha', 'N.º', 'Nombre y apellido', 'Zona de Caracas', 'Correo', 'Factura', 'Revisión'];
